@@ -24,7 +24,17 @@ export async function POST(request: Request) {
     });
 
     if (!response.ok) {
-      return NextResponse.json({ message: "ImgBB upload failed" }, { status: 502 });
+      const errPayload = (await response.json().catch(() => null)) as {
+        error?: { message?: string };
+      } | null;
+      return NextResponse.json(
+        {
+          message: errPayload?.error?.message
+            ? `ImgBB rejected request: ${errPayload.error.message}`
+            : "ImgBB upload failed",
+        },
+        { status: 502 },
+      );
     }
 
     const payload = (await response.json()) as {

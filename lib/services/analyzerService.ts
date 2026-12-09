@@ -7,10 +7,7 @@ function getApiKey(): string {
   if (!key) {
     throw new Error("FINEDGE_API_KEY is not set in environment variables");
   }
-  // Remove surrounding quotes if accidentally added
-  const cleaned = key.replace(/^["']|["']$/g, "");
-  console.log(`[FinEdge] API Key loaded: ${cleaned.substring(0, 6)}...${cleaned.substring(cleaned.length - 4)} (length: ${cleaned.length})`);
-  return cleaned;
+  return key.replace(/^["']|["']$/g, "");
 }
 
 /* ─── In-memory cache ─── */
@@ -23,20 +20,41 @@ const companyCache = new Map<string, CacheEntry<CompanyData>>();
 const STOCK_LIST_TTL = 60 * 60 * 1000; // 1 hour
 const COMPANY_DATA_TTL = 5 * 60 * 1000; // 5 minutes
 
-/* ─── Helper: FinEdge authenticated fetch ─── */
+/* ─── Helper: FinEdge authenticated fetch (with concurrency limit of 5) ─── */
 
-async function finedgeFetch(endpoint: string, retries = 2): Promise<any> {
+const MAX_CONCURRENT = 5;
+let inFlight = 0;
+const waitQueue: (() => void)[] = [];
+
+async function withConcurrencyLimit<T>(fn: () => Promise<T>): Promise<T> {
+  if (inFlight >= MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => waitQueue.push(resolve));
+  }
+  inFlight++;
+  try {
+    return await fn();
+  } finally {
+    inFlight--;
+    const next = waitQueue.shift();
+    if (next) next();
+  }
+}
+
+async function finedgeFetch(endpoint: string, retries = 3): Promise<any> {
+  return withConcurrencyLimit(() => finedgeFetchInner(endpoint, retries));
+}
+
+async function finedgeFetchInner(endpoint: string, retries = 3): Promise<any> {
   const apiKey = getApiKey();
-  
+
   // FinEdge API requires token as a query parameter
   const separator = endpoint.includes("?") ? "&" : "?";
   const url = `${BASE_URL}${endpoint}${separator}token=${encodeURIComponent(apiKey)}`;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) {
-      // Exponential backoff: 500ms, 1500ms
-      const delay = 500 * Math.pow(3, attempt - 1);
-      await new Promise((r) => setTimeout(r, delay));
+      const backoff = 400 * Math.pow(2, attempt - 1);
+      await new Promise((r) => setTimeout(r, backoff));
     }
 
     const response = await fetch(url, {
@@ -49,18 +67,15 @@ async function finedgeFetch(endpoint: string, retries = 2): Promise<any> {
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
 
-      // Rate limited — retry
       if (response.status === 429 || response.status === 503) {
         if (attempt < retries) {
           console.warn(`[FinEdge] Rate limited (${response.status}) for ${endpoint}, retry ${attempt + 1}/${retries}`);
           continue;
         }
-        // Final attempt also rate-limited → return null silently
         console.warn(`[FinEdge] Rate limited (${response.status}) for ${endpoint}, giving up after ${retries} retries`);
         return null;
       }
-      
-      // User-friendly error for plan restrictions
+
       if (response.status === 401 && errorText.includes("not authorized")) {
         console.warn(`[FinEdge] Stock not available in current plan: ${endpoint}`);
         throw new Error(`This stock is not available in your current FinEdge plan. Upgrade to access all companies.`);
@@ -70,7 +85,6 @@ async function finedgeFetch(endpoint: string, retries = 2): Promise<any> {
       throw new Error(`FinEdge API returned ${response.status}: ${errorText}`);
     }
 
-    // Handle empty body (free tier returns 200 with content-length: 0 for some endpoints)
     const contentLength = response.headers.get("content-length");
     if (contentLength === "0") {
       return null;
@@ -91,8 +105,6 @@ async function finedgeFetch(endpoint: string, retries = 2): Promise<any> {
   return null;
 }
 
-/* ─── Silently try a fetch, return null on failure ─── */
-
 async function finedgeFetchSafe(endpoint: string): Promise<any | null> {
   try {
     return await finedgeFetch(endpoint);
@@ -101,26 +113,46 @@ async function finedgeFetchSafe(endpoint: string): Promise<any | null> {
   }
 }
 
-/* ─── Small delay helper ─── */
-
 function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/* ─── Date helpers ─── */
+
+function isoDateOffset(daysAgo: number): string {
+  return new Date(Date.now() - daysAgo * 86400 * 1000).toISOString().slice(0, 10);
+}
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatPeriodEndHeader(periodEnd?: number | string): string {
+  if (!periodEnd) return "";
+  const s = String(periodEnd);
+  if (s.length < 6) return s;
+  const year = s.slice(0, 4);
+  const monthIdx = parseInt(s.slice(4, 6), 10) - 1;
+  const monthName = MONTH_NAMES[monthIdx] || s.slice(4, 6);
+  return `${monthName} ${year}`;
+}
+
+function formatDateHeader(dateStr?: string): string {
+  if (!dateStr) return "";
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr.slice(0, 7);
+  return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 /* ─── Helper: Resolve a company name/query to possible FinEdge symbols ─── */
 
 const NAME_TO_SYMBOLS: Record<string, string[]> = {
-  // HDFC Bank variations — try multiple symbol formats
   "hdfc bank": ["HDFCBANK", "HDFC"],
   "hdfc bank ltd": ["HDFCBANK", "HDFC"],
   "hdfcbank": ["HDFCBANK", "HDFC"],
-  "hdfc": ["HDFC", "HDFCBANK"],
-  // Reliance variations
+  "hdfc": ["HDFCBANK", "HDFC"],
   "reliance": ["RELIANCE"],
   "reliance industries": ["RELIANCE"],
   "reliance industries ltd": ["RELIANCE"],
   "reliance industries limited": ["RELIANCE"],
-  // ITC
   "itc": ["ITC"],
   "itc ltd": ["ITC"],
   "itc limited": ["ITC"],
@@ -132,12 +164,10 @@ function getSymbolCandidates(nameOrSymbol: string): string[] {
 
   const candidates: string[] = [];
 
-  // 1. Direct dictionary match
   if (NAME_TO_SYMBOLS[inputLower]) {
     candidates.push(...NAME_TO_SYMBOLS[inputLower]);
   }
 
-  // 2. Partial dictionary match (e.g. "reliance industries limited eq")
   for (const [key, syms] of Object.entries(NAME_TO_SYMBOLS)) {
     if (inputLower === key || inputLower.startsWith(key) || key.startsWith(inputLower)) {
       for (const s of syms) {
@@ -146,7 +176,6 @@ function getSymbolCandidates(nameOrSymbol: string): string[] {
     }
   }
 
-  // 3. Clean uppercase alphanumeric symbol
   const cleanSym = input.toUpperCase().replace(/[^A-Z0-9&]/g, "");
   if (cleanSym && !candidates.includes(cleanSym)) {
     candidates.push(cleanSym);
@@ -166,49 +195,36 @@ export async function fetchStockList(): Promise<StockListItem[]> {
     return stockListCache.data;
   }
 
-  // Try multiple possible FinEdge endpoints for stock listing
-  const stockListEndpoints = [
-    "/all-stocks",
-    "/stock-list",
-    "/symbols",
-    "/stocks",
-  ];
+  try {
+    const raw = await finedgeFetch("/stock-symbols");
+    const rawList: any[] = Array.isArray(raw)
+      ? raw
+      : raw?.stocks ?? raw?.data ?? raw?.symbols ?? [];
 
-  for (const endpoint of stockListEndpoints) {
-    try {
-      const raw = await finedgeFetch(endpoint);
-
-      // FinEdge may return an array or wrapped object
-      const rawList: any[] = Array.isArray(raw)
-        ? raw
-        : raw.stocks ?? raw.data ?? raw.symbols ?? [];
-
-      const data: StockListItem[] = rawList.map((item: any) => ({
+    const data: StockListItem[] = rawList
+      .filter((item: any) => item && (item.symbol || item.nse_code || item.name))
+      .map((item: any) => ({
         id: item.symbol || item.nse_code || item.id || "",
         name: item.name || item.companyName || item.company_name || "",
         "bse-code": item.bse_code || item["bse-code"] || undefined,
       }));
 
-      if (data.length > 0) {
-        console.log(`[FinEdge] ✅ Loaded ${data.length} stocks from ${endpoint}`);
-        stockListCache = {
-          data,
-          expiresAt: Date.now() + STOCK_LIST_TTL,
-        };
-        return data;
-      }
-    } catch {
-      // Try next endpoint
+    if (data.length > 0) {
+      console.log(`[FinEdge] Loaded ${data.length} stocks from /stock-symbols`);
+      stockListCache = {
+        data,
+        expiresAt: Date.now() + STOCK_LIST_TTL,
+      };
+      return data;
     }
+  } catch (err) {
+    console.warn(`[FinEdge] /stock-symbols failed, using fallback:`, err);
   }
 
-  console.log(`[FinEdge] Stock list endpoints not available, using fallback`);
-
-  // Fallback: return the companies we know are available on free tier
   const fallbackStocks: StockListItem[] = [
     { id: "ITC", name: "ITC Ltd", "bse-code": "500875" },
     { id: "RELIANCE", name: "Reliance Industries Ltd", "bse-code": "500325" },
-    { id: "HDFC", name: "HDFC Bank Ltd", "bse-code": "500180" },
+    { id: "HDFCBANK", name: "HDFC Bank Ltd", "bse-code": "500180" },
   ];
 
   stockListCache = {
@@ -218,20 +234,16 @@ export async function fetchStockList(): Promise<StockListItem[]> {
   return fallbackStocks;
 }
 
-/* ─── Helper: Format large numbers to Indian format (Cr) ─── */
+/* ─── Formatting helpers ─── */
 
 function formatToCr(value: number | null | undefined): string {
   if (value == null) return "—";
-  const crValue = value / 10000000; // 1 Cr = 10^7
-  return formatCrValue(crValue);
+  return formatCrValue(value / 10000000);
 }
-
-/* ─── Helper: Format a value already in Crores ─── */
 
 function formatCrValue(crValue: number | null | undefined): string {
   if (crValue == null) return "—";
   if (Math.abs(crValue) >= 100000) {
-    // ₹1,00,000+ Cr → show as Lakh Cr
     const lakhCr = crValue / 100000;
     return `₹${lakhCr.toLocaleString("en-IN", { maximumFractionDigits: 2 })} Lakh Cr`;
   }
@@ -241,7 +253,78 @@ function formatCrValue(crValue: number | null | undefined): string {
   return `₹${crValue.toLocaleString("en-IN", { maximumFractionDigits: 2 })} Cr`;
 }
 
-/* ─── Helper: Build financial table rows from FinEdge ratios ─── */
+/* ─── Table Builders ─── */
+
+const PL_METRIC_KEYS = [
+  { key: "operatingRevenue", label: "Sales" },
+  { key: "operatingExpenses", label: "Expenses" },
+  { key: "operatingProfit", label: "Operating Profit" },
+  { key: "opm", label: "OPM %" },
+  { key: "otherIncome", label: "Other Income" },
+  { key: "interest", label: "Interest" },
+  { key: "depreciation", label: "Depreciation" },
+  { key: "profitBeforeTax", label: "Profit before tax" },
+  { key: "tax", label: "Tax %" },
+  { key: "netProfit", label: "Net Profit" },
+  { key: "epsInRs", label: "EPS in Rs" },
+  { key: "dividendPayout", label: "Dividend Payout %" },
+];
+
+const QUARTERLY_METRIC_KEYS = PL_METRIC_KEYS.slice(0, 11);
+
+const BANK_PL_METRIC_KEYS = [
+  { key: "operatingRevenue", label: "Revenue" },
+  { key: "interest", label: "Interest" },
+  { key: "operatingExpenses", label: "Expenses" },
+  { key: "operatingProfit", label: "Financing Profit" },
+  { key: "opm", label: "Financing Margin %" },
+  { key: "otherIncome", label: "Other Income" },
+  { key: "depreciation", label: "Depreciation" },
+  { key: "profitBeforeTax", label: "Profit before tax" },
+  { key: "tax", label: "Tax %" },
+  { key: "netProfit", label: "Net Profit" },
+  { key: "epsInRs", label: "EPS in Rs" },
+  { key: "dividendPayout", label: "Dividend Payout %" },
+];
+
+const BANK_QUARTERLY_METRIC_KEYS = [
+  ...BANK_PL_METRIC_KEYS.slice(0, 11),
+  { key: "percentageOfGrossNpa", label: "Gross NPA %" },
+  { key: "percentageOfNpa", label: "Net NPA %" },
+];
+
+function isBankDataset(rows?: any[] | null): boolean {
+  if (!rows || rows.length === 0) return false;
+  return rows.some(
+    (r) => r?._isBank || (r?.interestEarned != null && r?.revenueFromOperations == null) || r?.CET1Ratio != null,
+  );
+}
+
+const BS_METRIC_KEYS = [
+  { key: "equityCapital", label: "Equity Capital" },
+  { key: "reserves", label: "Reserves" },
+  { key: "borrowings", label: "Borrowings" },
+  { key: "otherLiabilities", label: "Other Liabilities" },
+  { key: "totalLiabilitiesScreener", label: "Total Liabilities" },
+  { key: "fixedAssets", label: "Fixed Assets" },
+  { key: "cwip", label: "CWIP" },
+  { key: "investments", label: "Investments" },
+  { key: "otherAssets", label: "Other Assets" },
+  { key: "totalAssets", label: "Total Assets" },
+];
+
+const CF_METRIC_KEYS = [
+  { key: "operatingCashFlow", label: "Cash from Operating Activity" },
+  { key: "investingCashFlow", label: "Cash from Investing Activity" },
+  { key: "financingCashFlow", label: "Cash from Financing Activity" },
+  { key: "fcf", label: "Free Cash Flow" },
+  { key: "capex", label: "Capital Expenditure" },
+  { key: "fcfPerShare", label: "FCF Per Share" },
+  { key: "cashFlowMargin", label: "Cash Flow Margin" },
+  { key: "newDebtIssued", label: "New Debt Issued" },
+  { key: "debtRepayment", label: "Debt Repayment" },
+  { key: "equityProceeds", label: "Equity Proceeds" },
+];
 
 function buildFinancialTable(
   ratios: any[],
@@ -249,19 +332,17 @@ function buildFinancialTable(
 ): Record<string, string | number | null>[] | undefined {
   if (!ratios || ratios.length === 0) return undefined;
 
-  // Sort by year descending (most recent first), TTM first
   const sorted = [...ratios].sort((a, b) => {
     if (a.header === "TTM") return -1;
     if (b.header === "TTM") return 1;
-    return b.year - a.year;
+    if (a.period_end && b.period_end) return Number(b.period_end) - Number(a.period_end);
+    return (b.year || 0) - (a.year || 0);
   });
 
-  // Build rows: each metric becomes a row, each period becomes a column
   const rows: Record<string, string | number | null>[] = [];
 
   for (const { key, label } of metricKeys) {
     const row: Record<string, string | number | null> = { Metric: label };
-    let hasAnyValue = false;
 
     for (const period of sorted) {
       const colName = period.header || `${period.year}`;
@@ -269,31 +350,536 @@ function buildFinancialTable(
       if (rawValue == null) {
         row[colName] = "—";
       } else if (typeof rawValue === "number") {
-        hasAnyValue = true;
-        if (key === "tax" || key === "opm" || key === "dividendPayout" || key === "retentionRatio" || key === "cashFlowMargin" || label.includes("OPM") || label.includes("Tax %") || label.includes("Payout")) {
-          // Percentage fields — stored as 0.2414 → show "24%"
+        if (key === "percentageOfGrossNpa" || key === "percentageOfNpa") {
+          row[colName] = rawValue === 0 ? "—" : `${(rawValue * 100).toFixed(2)}%`;
+        } else if (
+          key === "tax" ||
+          key === "opm" ||
+          key === "dividendPayout" ||
+          key === "retentionRatio" ||
+          key === "cashFlowMargin" ||
+          label.includes("OPM") ||
+          label.includes("Financing Margin") ||
+          label.includes("Tax %") ||
+          label.includes("Payout")
+        ) {
           row[colName] = `${Math.round(rawValue * 100)}%`;
-        } else if (Math.abs(rawValue) >= 10000000) {
-          // Raw rupees → convert to Cr → show as plain Indian-formatted number
-          const crVal = rawValue / 10000000;
-          row[colName] = Math.round(crVal).toLocaleString("en-IN");
-        } else if (Number.isInteger(rawValue) || Math.abs(rawValue) >= 100) {
-          row[colName] = Math.round(rawValue).toLocaleString("en-IN");
-        } else {
-          // Small numbers like EPS → show 2 decimals
+        } else if (key === "epsInRs" || key === "fcfPerShare") {
           row[colName] = rawValue.toFixed(2);
+        } else {
+          // All other numeric metrics in P&L, Quarterly, BS, CF are in raw Rupees -> always convert to Crores
+          const crVal = rawValue / 10000000;
+          const rounded = Math.round(crVal);
+          row[colName] = (Object.is(rounded, -0) ? 0 : rounded).toLocaleString("en-IN");
         }
       } else {
-        hasAnyValue = true;
         row[colName] = rawValue;
       }
     }
 
-    // Always include row so all screener parameters are shown
     rows.push(row);
   }
 
   return rows.length > 0 ? rows : undefined;
+}
+
+/* ─── Enrichment helpers (merge basic-financials & detailed /financials) ─── */
+
+function extractArray(raw: any, ...keys: string[]): any[] | null {
+  if (!raw) return null;
+  if (Array.isArray(raw)) return raw.length > 0 ? raw : null;
+  for (const k of keys) {
+    if (Array.isArray(raw[k]) && raw[k].length > 0) return raw[k];
+  }
+  return null;
+}
+
+function buildCfDeprMap(cfFinAnnual?: any[] | null): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!cfFinAnnual) return map;
+  for (const c of cfFinAnnual) {
+    const h = formatPeriodEndHeader(c.period_end);
+    if (h && typeof c.adjForDepreciationAndAmortisationExpense === "number") {
+      map.set(h, c.adjForDepreciationAndAmortisationExpense);
+    }
+  }
+  return map;
+}
+
+function mapQuarterlyFinancialRecord(r: any, cfDeprByHeader?: Map<string, number>): any {
+  const header = r.header || formatPeriodEndHeader(r.period_end);
+
+  // 1. Bank schema (interestEarned + interestExpended, no revenueFromOperations)
+  if (r.interestEarned != null && r.revenueFromOperations == null) {
+    const sales = r.interestEarned;
+    const interest = r.interestExpended ?? 0;
+    const depr = (header && cfDeprByHeader?.get(header)) ?? 0;
+    const baseExp =
+      r.expenditureExcludingProvisions != null
+        ? r.expenditureExcludingProvisions - interest
+        : (r.employeesCost || 0) + (r.otherOperatingExpenses || 0);
+    const opExp = Math.max(0, baseExp + (r.provisionsForLoanLoss || 0) - depr);
+    const opProfit = sales - interest - opExp;
+    const opm = sales ? opProfit / sales : null;
+    const netProfit = r.profitLossForThePeriod ?? r.profitOrLossAttributableToOwners ?? null;
+    const taxExp = r.taxExpense ?? null;
+    const pbt =
+      netProfit != null && taxExp != null
+        ? netProfit + taxExp
+        : r.profitLossBeforeTax != null
+          ? r.profitLossBeforeTax + (r.profitLossOfMinorityInterest || 0)
+          : null;
+    const taxRate = pbt && pbt !== 0 && taxExp != null ? taxExp / pbt : null;
+
+    return {
+      ...r,
+      header,
+      _isBank: true,
+      operatingRevenue: sales,
+      operatingExpenses: opExp,
+      operatingProfit: opProfit,
+      opm,
+      otherIncome: r.otherIncome ?? 0,
+      interest,
+      depreciation: depr,
+      profitBeforeTax: pbt,
+      taxExpense: taxExp,
+      tax: taxRate,
+      netProfit,
+      epsInRs: r.eps ?? null,
+    };
+  }
+
+  // 2. Insurance schema (netPremiumIncome, no revenueFromOperations)
+  if (r.netPremiumIncome != null && r.revenueFromOperations == null) {
+    const sales = r.netPremiumIncome;
+    const opExp =
+      r.expenses ??
+      (r.operatingExpensesRelatedToInsuranceBusiness || 0) +
+        (r.benefitsPaidNet || 0) +
+        (r.changeInActuarialLiability || 0) +
+        (r.commission || 0);
+    const opProfit = sales != null && opExp != null ? sales - opExp : null;
+    const opm = opProfit != null && sales ? opProfit / sales : null;
+    const otherIncome = (r.shareholdersAccountIncome ?? 0) + (r.policyholdersAccountOtherIncome ?? 0);
+    const pbt = r.profitLossBeforeTax ?? r.profitOrLossBeforeTax ?? null;
+    const netProfit = r.profitLossAfterTaxAndExtraordinaryItems ?? r.profitLossAfterTaxBeforeExtraordinaryItems ?? null;
+    const taxExp = pbt != null && netProfit != null ? pbt - netProfit : (r.provisionsForTaxes ?? r.provisionForTax ?? 0);
+    const taxRate = pbt && pbt !== 0 ? taxExp / pbt : null;
+
+    return {
+      ...r,
+      header,
+      operatingRevenue: sales,
+      operatingExpenses: opExp,
+      operatingProfit: opProfit,
+      opm,
+      otherIncome,
+      interest: 0,
+      depreciation: 0,
+      profitBeforeTax: pbt,
+      taxExpense: taxExp,
+      tax: taxRate,
+      netProfit,
+      epsInRs: r.eps ?? null,
+    };
+  }
+
+  // 3. General Corporate & NBFC schema
+  const sales = r.revenueFromOperations ?? r.income ?? null;
+  const depr = r.depreciationAndAmortisation ?? 0;
+  const interest = r.financeCosts ?? 0;
+  const rawExp = r.expenses ?? null;
+  const opExp = rawExp != null ? Math.max(0, rawExp - depr - interest) : null;
+  const opProfit = sales != null && opExp != null ? sales - opExp : null;
+  const opm = opProfit != null && sales ? opProfit / sales : null;
+  const pbt = r.profitBeforeTax ?? null;
+  const taxRate = pbt && pbt !== 0 && r.taxExpense != null ? r.taxExpense / pbt : null;
+
+  return {
+    ...r,
+    header,
+    operatingRevenue: sales,
+    operatingExpenses: opExp,
+    operatingProfit: opProfit,
+    opm,
+    otherIncome: r.otherIncome ?? null,
+    interest: r.financeCosts ?? null,
+    depreciation: r.depreciationAndAmortisation ?? null,
+    profitBeforeTax: pbt,
+    tax: taxRate,
+    netProfit: r.profitLossForPeriod ?? null,
+    epsInRs: r.eps ?? null,
+  };
+}
+
+function buildTtmFromQuarters(finQuarterly?: any[] | null, cfDeprByHeader?: Map<string, number>): any | null {
+  if (!finQuarterly || finQuarterly.length < 4) return null;
+  const last4 = [...finQuarterly]
+    .sort((a, b) => Number(b.period_end || 0) - Number(a.period_end || 0))
+    .slice(0, 4)
+    .map((q) => mapQuarterlyFinancialRecord(q, cfDeprByHeader));
+
+  const sumField = (field: string): number | null => {
+    const vals = last4.map((q) => q[field]).filter((v) => typeof v === "number");
+    if (vals.length === 0) return null;
+    return vals.reduce((a, b) => a + b, 0);
+  };
+
+  const isBank = last4.some((q) => q._isBank);
+  const operatingRevenue = sumField("operatingRevenue");
+  const operatingExpenses = sumField("operatingExpenses");
+  const interest = sumField("interest");
+  const operatingProfit =
+    operatingRevenue != null && operatingExpenses != null
+      ? isBank
+        ? operatingRevenue - (interest || 0) - operatingExpenses
+        : operatingRevenue - operatingExpenses
+      : null;
+  const opm = operatingProfit != null && operatingRevenue ? operatingProfit / operatingRevenue : null;
+  const otherIncome = sumField("otherIncome");
+  const depreciation = sumField("depreciation");
+  const profitBeforeTax = sumField("profitBeforeTax");
+  const taxExp = last4.reduce((s, q) => s + (typeof q.taxExpense === "number" ? q.taxExpense : 0), 0);
+  const tax = profitBeforeTax && profitBeforeTax !== 0 ? taxExp / profitBeforeTax : null;
+  const netProfit = sumField("netProfit");
+  const epsInRs = sumField("epsInRs");
+
+  return {
+    operatingRevenue,
+    operatingExpenses,
+    operatingProfit,
+    opm,
+    otherIncome,
+    interest,
+    depreciation,
+    profitBeforeTax,
+    tax,
+    netProfit,
+    epsInRs,
+    ebit: profitBeforeTax != null ? profitBeforeTax + (interest || 0) : null,
+    ebitda: operatingProfit != null ? operatingProfit + (otherIncome || 0) : null,
+  };
+}
+
+function enrichAnnualPlRatios(
+  basicRatios?: any[] | null,
+  finAnnual?: any[] | null,
+  finQuarterly?: any[] | null,
+  cfAnnual?: any[] | null,
+): any[] {
+  const cfDeprByHeader = buildCfDeprMap(cfAnnual);
+  const finByHeader = new Map<string, any>();
+  if (finAnnual) {
+    for (const f of finAnnual) {
+      const h = formatPeriodEndHeader(f.period_end);
+      if (h) finByHeader.set(h, f);
+    }
+  }
+  const ttmFromQ = buildTtmFromQuarters(finQuarterly, cfDeprByHeader);
+
+  if (!basicRatios || basicRatios.length === 0) {
+    const out: any[] = [];
+    if (ttmFromQ) out.push({ ...ttmFromQ, header: "TTM", year: 9999 });
+    if (finAnnual) {
+      for (const f of finAnnual) {
+        out.push(mapQuarterlyFinancialRecord(f, cfDeprByHeader));
+      }
+    }
+    return out;
+  }
+
+  return basicRatios.map((r: any) => {
+    if (r.header === "TTM" && ttmFromQ) {
+      return {
+        ...r,
+        ...ttmFromQ,
+        header: "TTM",
+        year: r.year,
+        dividendPayout: r.dividendPayout ?? null,
+        adjustedFaceValue: r.adjustedFaceValue,
+        salesPerShare: r.salesPerShare,
+        sharesOutstanding: r.sharesOutstanding,
+      };
+    }
+
+    const f = r.header ? finByHeader.get(r.header) : null;
+    if (f) {
+      const mapped = mapQuarterlyFinancialRecord(f, cfDeprByHeader);
+      return {
+        ...r,
+        ...mapped,
+        header: r.header,
+        year: r.year,
+        dividendPayout: r.dividendPayout ?? null,
+        adjustedFaceValue: r.adjustedFaceValue,
+        salesPerShare: r.salesPerShare,
+        sharesOutstanding: r.sharesOutstanding ?? f.dilutedOutstandingShares,
+      };
+    }
+
+    const enriched = { ...r };
+    if (r.operatingProfit != null && r.operatingRevenue) {
+      enriched.opm = r.operatingProfit / r.operatingRevenue;
+    }
+    if (r.ebitda != null && r.ebit != null) {
+      enriched.depreciation = r.ebitda - r.ebit;
+    }
+    if (r.ebitda != null && r.operatingProfit != null) {
+      const diff = r.ebitda - r.operatingProfit;
+      if (diff >= 0) enriched.otherIncome = diff;
+    }
+    if (r.operatingProfit != null && enriched.otherIncome != null && enriched.depreciation != null && r.ebit != null) {
+      const interest = r.operatingProfit + enriched.otherIncome - enriched.depreciation - r.ebit;
+      if (interest > 0) enriched.interest = interest;
+    }
+    if (r.ebit != null) enriched.profitBeforeTax = r.ebit;
+    if (r.ebit != null && r.tax != null) enriched.netProfit = r.ebit * (1 - r.tax);
+    const shares = r.sharesOutstanding || r.dilutedSharesOutstanding;
+    if (enriched.netProfit != null && shares) enriched.epsInRs = enriched.netProfit / shares;
+    return enriched;
+  });
+}
+
+function mapBsRecord(r: any, f: any): any {
+  const enriched = { ...r };
+
+  // 1. Bank Balance Sheet schema (capital + deposits + capitalAndLiabilities)
+  if (f && (f.capital != null || f.capitalAndLiabilities != null)) {
+    const eqCap = f.capital ?? f.equityCapital ?? r?.shareCapital ?? 0;
+    const res = f.reserves ?? r?.totalReserves ?? 0;
+    const borrow = (f.deposits || 0) + (f.borrowings || 0);
+    const totalLiab = f.capitalAndLiabilities ?? f.assets ?? r?.totalEquityAndLiabilities ?? r?.totalAssets;
+
+    enriched.equityCapital = eqCap || null;
+    enriched.reserves = res || null;
+    enriched.borrowings = borrow;
+    enriched.totalLiabilitiesScreener = totalLiab;
+    enriched.otherLiabilities =
+      f.otherLiabilitiesAndProvisions ??
+      (totalLiab != null ? Math.max(0, totalLiab - eqCap - res - borrow) : null);
+    enriched.fixedAssets = f.fixedAssets ?? null;
+    enriched.cwip = null;
+    enriched.investments = f.investments ?? null;
+    enriched.totalAssets = f.assets ?? r?.totalAssets;
+    enriched.otherAssets =
+      enriched.totalAssets != null
+        ? Math.max(0, enriched.totalAssets - (enriched.fixedAssets || 0) - (enriched.investments || 0))
+        : null;
+    return enriched;
+  }
+
+  // 2. Insurance Balance Sheet schema (policyholdersFunds / investmentsShareholders)
+  if (f && (f.policyholdersFunds != null || f.investmentsShareholders != null)) {
+    const eqCap = f.equityCapital ?? r?.shareCapital ?? 0;
+    const res = f.reserves ?? r?.totalReserves ?? 0;
+    const borrow = (f.borrowingsCurrent || 0) + (f.borrowingsNoncurrent || 0);
+    const totalLiab = f.equityAndLiabilities ?? f.sourcesOfFunds ?? f.assets ?? r?.totalEquityAndLiabilities;
+
+    enriched.equityCapital = eqCap || null;
+    enriched.reserves = res || null;
+    enriched.borrowings = borrow;
+    enriched.totalLiabilitiesScreener = totalLiab;
+    enriched.otherLiabilities =
+      totalLiab != null ? Math.max(0, totalLiab - eqCap - res - borrow) : null;
+    enriched.fixedAssets = f.fixedAssets ?? null;
+    enriched.cwip = null;
+    enriched.investments =
+      (f.investmentsShareholders || 0) +
+      (f.investmentsPolicyholders || 0) +
+      (f.assetsHeldToCoverLinkLiabilities || 0);
+    enriched.totalAssets = f.assets ?? f.applicationOfFunds ?? r?.totalAssets;
+    enriched.otherAssets =
+      enriched.totalAssets != null
+        ? Math.max(0, enriched.totalAssets - (enriched.fixedAssets || 0) - (enriched.investments || 0))
+        : null;
+    return enriched;
+  }
+
+  // 3. Corporate & NBFC Balance Sheet schema
+  const eqCap = f?.equityCapital ?? r?.shareCapital ?? 0;
+  const res = f?.reserves ?? r?.totalReserves ?? 0;
+  const borrow = f
+    ? (f.borrowingsCurrent || 0) +
+      (f.borrowingsNoncurrent || 0) +
+      (f.debtSecurities || 0) +
+      (f.deposits || 0) +
+      (f.subordinatedLiabilities || 0)
+    : (r?.totalDebt ?? ((r?.longTermBorrowings || 0) + (r?.shortTermBorrowings || 0)));
+
+  const totalLiab = f?.equityAndLiabilities ?? f?.assets ?? r?.totalEquityAndLiabilities ?? r?.totalAssets;
+
+  enriched.equityCapital = eqCap || null;
+  enriched.reserves = res || null;
+  enriched.borrowings = borrow;
+  enriched.totalLiabilitiesScreener = totalLiab;
+
+  if (totalLiab != null) {
+    const otherLiab = totalLiab - (eqCap + res + borrow);
+    enriched.otherLiabilities = otherLiab >= 0 ? otherLiab : (r?.totalPayables ?? null);
+  }
+
+  const detailedFixedAssets = f
+    ? f.fixedAssets > 0
+      ? f.fixedAssets
+      : (f.propertyPlantAndEquipment || 0) +
+        (f.otherIntangibleAssets || 0) +
+        (f.goodwill || 0) +
+        (f.investmentProperty || 0)
+    : null;
+
+  // Never fall back to tangibleBookValue (which is Net Worth, not Fixed Assets)
+  enriched.fixedAssets = detailedFixedAssets && detailedFixedAssets > 0 ? detailedFixedAssets : (r?.fixedAssets ?? null);
+  enriched.cwip = f ? (f.capitalWorkInProgress ?? null) : (r?.cwip ?? r?.capitalWorkInProgress ?? null);
+
+  const detailedInvestments = f
+    ? (f.currentInvestments || 0) + (f.noncurrentInvestments || 0) + (f.equityMethodInvestments || 0)
+    : null;
+  enriched.investments = detailedInvestments != null ? detailedInvestments : (r?.investments ?? r?.totalInvestments ?? null);
+
+  const totalAssets = f?.assets ?? r?.totalAssets;
+  enriched.totalAssets = totalAssets;
+  if (totalAssets != null) {
+    const knownDeductions = (enriched.fixedAssets || 0) + (enriched.cwip || 0) + (enriched.investments || 0);
+    const otherAssets = totalAssets - knownDeductions;
+    enriched.otherAssets = otherAssets >= 0 ? otherAssets : (r?.totalCash || 0) + (r?.totalReceivables || 0);
+  }
+
+  return enriched;
+}
+
+function enrichBsRatios(basicBsRatios?: any[] | null, finBsAnnual?: any[] | null): any[] {
+  const finByHeader = new Map<string, any>();
+  if (finBsAnnual) {
+    for (const f of finBsAnnual) {
+      const h = formatPeriodEndHeader(f.period_end);
+      if (h) finByHeader.set(h, f);
+    }
+  }
+
+  if (!basicBsRatios || basicBsRatios.length === 0) {
+    return (finBsAnnual || []).map((f) =>
+      mapBsRecord({ header: formatPeriodEndHeader(f.period_end), period_end: f.period_end, year: f.year }, f),
+    );
+  }
+
+  return basicBsRatios.map((r: any) => {
+    const f = r.header ? finByHeader.get(r.header) : null;
+    return mapBsRecord(r, f);
+  });
+}
+
+function enrichCfRatios(basicCfRatios?: any[] | null, finCfAnnual?: any[] | null): any[] | undefined {
+  if (basicCfRatios && basicCfRatios.length > 0) return basicCfRatios;
+  if (!finCfAnnual || finCfAnnual.length === 0) return undefined;
+  return finCfAnnual.map((c: any) => {
+    const op = c.cashFlowsFromOperatingActivities ?? null;
+    const inv = c.cashFlowsFromInvestingActivities ?? null;
+    const fin = c.cashFlowsFromFinancingActivities ?? null;
+    const capex = c["purchaseOfFixed&IntangibleAssets"] ?? c.purchaseOfPPEClassifiedAsInvesting ?? null;
+    const fcf = op != null && capex != null ? op + capex : null;
+    return {
+      header: formatPeriodEndHeader(c.period_end),
+      period_end: c.period_end,
+      year: c.year,
+      operatingCashFlow: op,
+      investingCashFlow: inv,
+      financingCashFlow: fin,
+      fcf,
+      capex,
+      newDebtIssued: c.proceedsFromBorrowingsClassifiedAsFinancing ?? null,
+      debtRepayment: c.repaymentsOfBorrowingsClassifiedAsFinancing ?? null,
+      equityProceeds: c.proceedsFromIssuingSharesClassifiedAsFinancing ?? c.proceedsFromSharesClassifiedAsFinancing ?? null,
+    };
+  });
+}
+
+/* ─── Shareholding transformer ─── */
+
+function transformShareholdingPattern(patternData: any, summaryData: any): any[] {
+  const columns: string[] = patternData?.columns;
+  const rows: any[] = patternData?.rows;
+  if (!Array.isArray(columns) || columns.length === 0 || !Array.isArray(rows) || rows.length === 0) {
+    return [];
+  }
+
+  const recentColumns = columns.slice(-12);
+  const summaryList: any[] = Array.isArray(summaryData?.summary) ? summaryData.summary : [];
+  const summaryByHeader = new Map<string, any>();
+  for (const item of summaryList) {
+    if (item?.header) summaryByHeader.set(item.header, item);
+  }
+
+  return recentColumns.map((col) => {
+    let promoters: number | null = null;
+    let fiis: number | null = null;
+    let diis: number | null = null;
+    let government: number | null = null;
+    let publicHold: number | null = null;
+
+    for (const r of rows) {
+      const val = r?.data?.[col];
+      if (val == null || typeof val !== "number") continue;
+
+      const cat = String(r.catagory || r.category || "").toLowerCase();
+      const name = String(r.name || "").toLowerCase();
+
+      if (
+        (cat === "indian" || cat === "foreign" || (name.includes("promoter") && !name.includes("non-promoter") && !name.includes("non promoter")))
+      ) {
+        promoters = (promoters ?? 0) + val;
+      } else if (cat.includes("institutionsforeign") || name.includes("foreign")) {
+        fiis = (fiis ?? 0) + val;
+      } else if (cat.includes("institutionsdomestic") || name.includes("domestic")) {
+        diis = (diis ?? 0) + val;
+      } else if (cat.includes("goverment") || cat.includes("government") || name.includes("government")) {
+        government = (government ?? 0) + val;
+      } else if (cat.includes("noninstitutions") || name.includes("non-institutions")) {
+        publicHold = (publicHold ?? 0) + val;
+      }
+    }
+
+    const sumEntry = summaryByHeader.get(col);
+    const shareholders = sumEntry?.totalShareholders ?? null;
+
+    return {
+      period: col,
+      ...(promoters != null ? { promoters } : {}),
+      ...(fiis != null ? { fiis } : {}),
+      ...(diis != null ? { diis } : {}),
+      ...(government != null ? { government } : {}),
+      ...(publicHold != null ? { public: publicHold } : {}),
+      ...(shareholders != null ? { shareholders } : {}),
+    };
+  });
+}
+
+/* ─── Documents transformer ─── */
+
+type ConcallEntry = { period: string; sortTs: number; transcript_url?: string; ppt_url?: string };
+
+function transformConcalls(transcripts: any[], presentations: any[]): any[] {
+  const byPeriod = new Map<string, ConcallEntry>();
+
+  const upsert = (item: any, kind: "transcript" | "ppt") => {
+    const link = item?.pdf_file_link || item?.pdf_file_link_hist;
+    if (!link) return;
+    const period = formatDateHeader(item.announcement_date) || "Update";
+    const ts = Number(item.timestamp_unix || 0);
+    const existing: ConcallEntry = byPeriod.get(period) || { period, sortTs: ts };
+    if (ts > existing.sortTs) existing.sortTs = ts;
+    if (kind === "transcript" && !existing.transcript_url) existing.transcript_url = link;
+    if (kind === "ppt" && !existing.ppt_url) existing.ppt_url = link;
+    byPeriod.set(period, existing);
+  };
+
+  for (const t of transcripts) upsert(t, "transcript");
+  for (const p of presentations) upsert(p, "ppt");
+
+  return Array.from(byPeriod.values())
+    .sort((a, b) => b.sortTs - a.sortTs)
+    .slice(0, 12)
+    .map(({ sortTs: _ts, ...rest }) => rest);
 }
 
 /* ─── Fetch company data (for company analysis page) ─── */
@@ -306,8 +892,6 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
     return cached.data;
   }
 
-  // FinEdge uses stock symbols (e.g. "ITC", "RELIANCE", "HDFCBANK")
-  // Try multiple symbol candidates until one works
   const candidates = getSymbolCandidates(name);
 
   let profile: any = null;
@@ -318,69 +902,94 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
     profile = await finedgeFetchSafe(`/company-profile/${encodeURIComponent(sym)}`);
     if (profile && (profile.name || profile.symbol)) {
       resolvedSymbol = sym;
-      console.log(`[FinEdge] ✅ Symbol "${sym}" worked for "${name}"`);
+      console.log(`[FinEdge] Symbol "${sym}" resolved for "${name}"`);
       break;
     }
   }
 
   if (!profile || (!profile.name && !profile.symbol)) {
-    // Check if any candidate threw a plan restriction error
-    const lastErr = candidates.length > 0
-      ? await finedgeFetchSafe(`/company-profile/${encodeURIComponent(candidates[0])}`).catch(() => null)
-      : null;
-
     throw new Error(
-      `"${name}" is not available in your current FinEdge plan. ` +
-      `Free plan only supports: ITC, RELIANCE, HDFC. Upgrade your plan to access all companies.`
+      `"${name}" is not available in your current FinEdge plan or was not found.`
     );
   }
 
   const symbol = resolvedSymbol;
+  const encSym = encodeURIComponent(symbol);
+  const today = isoDateOffset(0);
+  const oneYearAgo = isoDateOffset(365);
+  const threeYearsAgo = isoDateOffset(3 * 365);
+  const tenYearsAgo = isoDateOffset(10 * 365);
 
-  // ── Batch 1: Critical financials (P&L, BS, CF) ──
-  // These are essential for the page; fetch them first.
-  const [plData, bsData, cfData] = await Promise.all([
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=s&statement_code=pl`),
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=s&statement_code=bs`),
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=s&statement_code=cf`),
+  // ── Batch 1: Quote + Consolidated Financials (statement_type=c) ──
+  const [quoteData, plConsBasic, bsConsBasic, cfConsBasic, plConsFinQ, plConsFinA, bsConsFinA, cfConsFinA] = await Promise.all([
+    finedgeFetchSafe(`/quote?symbol=${encSym}`),
+    finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=c&statement_code=pl`),
+    finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=c&statement_code=bs`),
+    finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=c&statement_code=cf`),
+    finedgeFetchSafe(`/financials/${encSym}?statement_type=c&statement_code=pl&period=quarterly`),
+    finedgeFetchSafe(`/financials/${encSym}?statement_type=c&statement_code=pl&period=annual`),
+    finedgeFetchSafe(`/financials/${encSym}?statement_type=c&statement_code=bs&period=annual`),
+    finedgeFetchSafe(`/financials/${encSym}?statement_type=c&statement_code=cf&period=annual`),
   ]);
 
-  // ── Batch 2: Secondary data (shareholding, corporate actions, documents) ──
-  // Small delay to avoid rate-limiting, then fetch.
-  // On free tier these return empty (200 with 0 bytes); on paid they return data.
-  // Using finedgeFetchSafe so errors are silently swallowed.
-  await delay(300);
+  await delay(350);
 
-  const [shData, caData, docsData, annData, arData, crData, ccData, peersData, segAnnualData, segQuarterlyData] = await Promise.all([
-    finedgeFetchSafe(`/shareholding-pattern/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/corporate-actions/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/documents/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/announcements/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/annual-reports/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/credit-ratings/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/concalls/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/peers/${encodeURIComponent(symbol)}`),
-    finedgeFetchSafe(`/segment-revenue/${encodeURIComponent(symbol)}?statement_type=s&statement_code=pl&period=annual`),
-    finedgeFetchSafe(`/segment-revenue/${encodeURIComponent(symbol)}?statement_type=s&statement_code=pl&period=quarterly`),
+  // ── Batch 2: Ratios, Peers, Segments, Shareholdings ──
+  const [ratiosPrCons, dailyPriceRatiosCons, peersData, segAnnualC, segQuarterlyC, shPatternQ, shPatternA, shSummaryQ] =
+    await Promise.all([
+      finedgeFetchSafe(`/ratios/${encSym}?statement_type=c&ratio_type=pr`),
+      finedgeFetchSafe(`/daily-price-ratios/${encSym}?statement_type=c`),
+      finedgeFetchSafe(`/peers/${encSym}?group=sector`),
+      finedgeFetchSafe(`/segment-revenue/${encSym}?statement_type=c&statement_code=pl&period=annual`),
+      finedgeFetchSafe(`/segment-revenue/${encSym}?statement_type=c&statement_code=pl&period=quarterly`),
+      finedgeFetchSafe(`/shareholdings/pattern/${encSym}?period=quarterly`),
+      finedgeFetchSafe(`/shareholdings/pattern/${encSym}?period=annual`),
+      finedgeFetchSafe(`/shareholdings/summary/${encSym}?period=quarterly`),
+    ]);
+
+  await delay(350);
+
+  // ── Batch 3: Corporate Actions & Documents ──
+  const [caData, annData, reportsData, crData, transcriptsData, presentationsData] = await Promise.all([
+    finedgeFetchSafe(`/corporate-actions/all?symbol=${encSym}&from_date=${tenYearsAgo}&to_date=${today}`),
+    finedgeFetchSafe(`/corp-announcements?symbol=${encSym}&from_date=${oneYearAgo}&to_date=${today}`),
+    finedgeFetchSafe(`/company-reports/${encSym}`),
+    finedgeFetchSafe(`/credit-ratings?symbol=${encSym}&from_date=${threeYearsAgo}&to_date=${today}`),
+    finedgeFetchSafe(`/investor-call-transcripts?symbol=${encSym}&from_date=${threeYearsAgo}&to_date=${today}`),
+    finedgeFetchSafe(`/investor-presentations?symbol=${encSym}&from_date=${threeYearsAgo}&to_date=${today}`),
   ]);
 
-  // Build the CompanyData object that our UI components expect
-  const marketCapFormatted = profile.market_cap
-    ? formatCrValue(Number(profile.market_cap))
-    : undefined;
+  await delay(350);
+
+  // ── Batch 4: Standalone Financials (statement_type=s) + Segment/Ratio fallback ──
+  const [plStdBasic, bsStdBasic, cfStdBasic, plStdFinQ, plStdFinA, bsStdFinA, cfStdFinA, segAnnualS, segQuarterlyS, ratiosPrStd, dailyPriceRatiosStd] =
+    await Promise.all([
+      finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=s&statement_code=pl`),
+      finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=s&statement_code=bs`),
+      finedgeFetchSafe(`/basic-financials/${encSym}?statement_type=s&statement_code=cf`),
+      finedgeFetchSafe(`/financials/${encSym}?statement_type=s&statement_code=pl&period=quarterly`),
+      finedgeFetchSafe(`/financials/${encSym}?statement_type=s&statement_code=pl&period=annual`),
+      finedgeFetchSafe(`/financials/${encSym}?statement_type=s&statement_code=bs&period=annual`),
+      finedgeFetchSafe(`/financials/${encSym}?statement_type=s&statement_code=cf&period=annual`),
+      !segAnnualC?.segment_revenues ? finedgeFetchSafe(`/segment-revenue/${encSym}?statement_type=s&statement_code=pl&period=annual`) : null,
+      !segQuarterlyC?.segment_revenues ? finedgeFetchSafe(`/segment-revenue/${encSym}?statement_type=s&statement_code=pl&period=quarterly`) : null,
+      !ratiosPrCons?.ratios?.length ? finedgeFetchSafe(`/ratios/${encSym}?statement_type=s&ratio_type=pr`) : null,
+      !dailyPriceRatiosCons?.price_ratios?.length ? finedgeFetchSafe(`/daily-price-ratios/${encSym}?statement_type=s`) : null,
+    ]);
+
+  // Live quote extraction
+  const quoteInfo = quoteData?.[symbol] || quoteData?.[profile.nse_code] || Object.values(quoteData || {})[0] || null;
+  const effectiveMarketCap = quoteInfo?.market_cap ?? profile.market_cap;
+  const marketCapFormatted = effectiveMarketCap ? formatCrValue(Number(effectiveMarketCap)) : undefined;
 
   const data: CompanyData = {
     companyName: profile.name || name,
     tickerId: profile.symbol || profile.nse_code || symbol,
     companyProfile: profile.description || "",
     industry: profile.industry || profile.sector || "",
-
-    // keyMetrics will be built below after financials are parsed
     keyMetrics: undefined,
-
-    // Store additional profile data for AboutCompany component
     stockDetailsReusableData: {
-      marketCap: profile.market_cap || undefined,
+      marketCap: effectiveMarketCap || undefined,
       website: profile.website || undefined,
       bseCode: profile.bse_code || undefined,
       nseCode: profile.nse_code || symbol,
@@ -390,157 +999,168 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
     },
   };
 
-  // ─── Build Profit & Loss table ───
-  const plRatios = plData?.ratios || plData?.data || (Array.isArray(plData) ? plData : null);
+  if (quoteInfo?.change != null) {
+    const parsedChange = parseFloat(String(quoteInfo.change).replace("%", ""));
+    if (!isNaN(parsedChange)) data.percentChange = parsedChange;
+  }
 
-  // Extract TTM / latest annual for key metrics
+  // Primary financial sources: Consolidated (c), falling back to Standalone (s) if c has no data
+  const plPrimaryBasic = extractArray(plConsBasic, "ratios", "data") ?? extractArray(plStdBasic, "ratios", "data");
+  const plPrimaryFinQ = extractArray(plConsFinQ, "financials", "data") ?? extractArray(plStdFinQ, "financials", "data");
+  const plPrimaryFinA = extractArray(plConsFinA, "financials", "data") ?? extractArray(plStdFinA, "financials", "data");
+
+  const bsPrimaryBasic = extractArray(bsConsBasic, "ratios", "data") ?? extractArray(bsStdBasic, "ratios", "data");
+  const bsPrimaryFinA = extractArray(bsConsFinA, "financials", "data") ?? extractArray(bsStdFinA, "financials", "data");
+  const cfPrimaryBasic = extractArray(cfConsBasic, "ratios", "data") ?? extractArray(cfStdBasic, "ratios", "data");
+  const cfPrimaryFinA = extractArray(cfConsFinA, "financials", "data") ?? extractArray(cfStdFinA, "financials", "data");
+
+  // ─── Build Primary (Consolidated) P&L & Quarterly Results ───
   let metricsSource: any = null;
   let eps: number | undefined;
 
-  if (plRatios && Array.isArray(plRatios)) {
-    // Pre-process: calculate derived fields for each period
-    // FinEdge provides: operatingRevenue, operatingExpenses, operatingProfit, ebitda, ebit,
-    //                    grossIncome, costOfGoodsSold, tax, dividendPayout, salesPerShare, sharesOutstanding
-    // Screener.in row order: Sales, Expenses, Operating Profit, OPM%, Other Income, Interest, Depreciation, Profit before tax, Tax%, Net Profit, EPS, Dividend Payout%
-    const enrichedRatios = plRatios.map((r: any) => {
-      const enriched = { ...r };
-      // OPM % = Operating Profit / Revenue (store as decimal for percentage display)
-      if (r.operatingProfit != null && r.operatingRevenue != null && r.operatingRevenue !== 0) {
-        enriched.opm = r.operatingProfit / r.operatingRevenue;
-      }
-      // Depreciation = EBITDA - EBIT
-      if (r.ebitda != null && r.ebit != null) {
-        enriched.depreciation = r.ebitda - r.ebit;
-      }
-      // Other Income = EBITDA - Operating Profit
-      // (EBITDA includes operating profit + other income, so difference = other income)
-      if (r.ebitda != null && r.operatingProfit != null) {
-        const diff = r.ebitda - r.operatingProfit;
-        if (diff >= 0) enriched.otherIncome = diff;
-      }
-      // Interest = Operating Profit + Other Income - Depreciation - EBIT
-      // Since EBIT = Op Profit + Other Income - Depreciation - Interest
-      // => Interest = Op Profit + Other Income - Depreciation - EBIT
-      if (r.operatingProfit != null && enriched.otherIncome != null && enriched.depreciation != null && r.ebit != null) {
-        const interest = r.operatingProfit + enriched.otherIncome - enriched.depreciation - r.ebit;
-        if (interest > 0) enriched.interest = interest;
-      }
-      // Profit Before Tax = EBIT (FinEdge EBIT ≈ PBT for most cases)
-      // More accurate: Operating Profit + Other Income - Interest - Depreciation
-      if (r.ebit != null) {
-        enriched.profitBeforeTax = r.ebit;
-      }
-      // Net Profit = EBIT × (1 - tax rate)
-      if (r.ebit != null && r.tax != null) {
-        enriched.netProfit = r.ebit * (1 - r.tax);
-      }
-      // EPS = Net Profit / Shares Outstanding
-      const shares = r.sharesOutstanding || r.dilutedSharesOutstanding;
-      if (enriched.netProfit != null && shares) {
-        enriched.epsInRs = enriched.netProfit / shares;
-      }
-      return enriched;
-    });
+  if (plPrimaryBasic || plPrimaryFinA) {
+    const enrichedPl = enrichAnnualPlRatios(plPrimaryBasic, plPrimaryFinA, plPrimaryFinQ, cfPrimaryFinA);
+    data.profitLoss = buildFinancialTable(
+      enrichedPl,
+      isBankDataset(enrichedPl) ? BANK_PL_METRIC_KEYS : PL_METRIC_KEYS,
+    );
 
-    // Annual P&L — screener.in exact format
-    data.profitLoss = buildFinancialTable(enrichedRatios, [
-      { key: "operatingRevenue", label: "Sales" },
-      { key: "operatingExpenses", label: "Expenses" },
-      { key: "operatingProfit", label: "Operating Profit" },
-      { key: "opm", label: "OPM %" },
-      { key: "otherIncome", label: "Other Income" },
-      { key: "interest", label: "Interest" },
-      { key: "depreciation", label: "Depreciation" },
-      { key: "profitBeforeTax", label: "Profit before tax" },
-      { key: "tax", label: "Tax %" },
-      { key: "netProfit", label: "Net Profit" },
-      { key: "epsInRs", label: "EPS in Rs" },
-      { key: "dividendPayout", label: "Dividend Payout %" },
-    ]);
-
-    // Quarterly results — screener.in exact format
-    data.quarterlyResults = buildFinancialTable(enrichedRatios, [
-      { key: "operatingRevenue", label: "Sales" },
-      { key: "operatingExpenses", label: "Expenses" },
-      { key: "operatingProfit", label: "Operating Profit" },
-      { key: "opm", label: "OPM %" },
-      { key: "otherIncome", label: "Other Income" },
-      { key: "interest", label: "Interest" },
-      { key: "depreciation", label: "Depreciation" },
-      { key: "profitBeforeTax", label: "Profit before tax" },
-      { key: "tax", label: "Tax %" },
-      { key: "netProfit", label: "Net Profit" },
-      { key: "epsInRs", label: "EPS in Rs" },
-    ]);
-
-    // Extract key metrics from TTM or latest annual period (use enriched data)
-    const ttm = enrichedRatios.find((r: any) => r.header === "TTM");
-    const latestAnnual = enrichedRatios.find((r: any) => r.header !== "TTM");
+    const ttm = enrichedPl.find((r: any) => r.header === "TTM");
+    const latestAnnual = enrichedPl.find((r: any) => r.header !== "TTM");
     metricsSource = ttm || latestAnnual;
-
-    if (metricsSource) {
-      eps = metricsSource.epsInRs;
-    }
+    if (metricsSource) eps = metricsSource.epsInRs;
   }
 
-  // ─── Get Balance Sheet data for additional metrics ───
-  const bsRatios = bsData?.ratios || bsData?.data || (Array.isArray(bsData) ? bsData : null);
+  if (plPrimaryFinQ && plPrimaryFinQ.length > 0) {
+    const recentQuarters = [...plPrimaryFinQ]
+      .sort((a, b) => Number(b.period_end || 0) - Number(a.period_end || 0))
+      .slice(0, 12)
+      .map((q) => mapQuarterlyFinancialRecord(q));
+    data.quarterlyResults = buildFinancialTable(
+      recentQuarters,
+      isBankDataset(recentQuarters) ? BANK_QUARTERLY_METRIC_KEYS : QUARTERLY_METRIC_KEYS,
+    );
+  } else if (plPrimaryBasic || plPrimaryFinA) {
+    const enrichedPl = enrichAnnualPlRatios(plPrimaryBasic, plPrimaryFinA, plPrimaryFinQ, cfPrimaryFinA);
+    data.quarterlyResults = buildFinancialTable(
+      enrichedPl,
+      isBankDataset(enrichedPl) ? BANK_QUARTERLY_METRIC_KEYS : QUARTERLY_METRIC_KEYS,
+    );
+  }
+
+  // ─── Build Standalone Tables (statement_type=s) ───
+  const plStdRatios = extractArray(plStdBasic, "ratios", "data");
+  const plStdQ = extractArray(plStdFinQ, "financials", "data");
+  const plStdA = extractArray(plStdFinA, "financials", "data");
+  const cfStdA = extractArray(cfStdFinA, "financials", "data");
+  if (plStdRatios || plStdA) {
+    const enrichedStdPl = enrichAnnualPlRatios(plStdRatios, plStdA, plStdQ, cfStdA);
+    data.profitLossStandalone = buildFinancialTable(
+      enrichedStdPl,
+      isBankDataset(enrichedStdPl) ? BANK_PL_METRIC_KEYS : PL_METRIC_KEYS,
+    );
+  }
+  if (plStdQ && plStdQ.length > 0) {
+    const recentStdQ = [...plStdQ]
+      .sort((a, b) => Number(b.period_end || 0) - Number(a.period_end || 0))
+      .slice(0, 12)
+      .map((q) => mapQuarterlyFinancialRecord(q));
+    data.quarterlyResultsStandalone = buildFinancialTable(
+      recentStdQ,
+      isBankDataset(recentStdQ) ? BANK_QUARTERLY_METRIC_KEYS : QUARTERLY_METRIC_KEYS,
+    );
+  } else if (plStdRatios || plStdA) {
+    const enrichedStdPl = enrichAnnualPlRatios(plStdRatios, plStdA, plStdQ, cfStdA);
+    data.quarterlyResultsStandalone = buildFinancialTable(
+      enrichedStdPl,
+      isBankDataset(enrichedStdPl) ? BANK_QUARTERLY_METRIC_KEYS : QUARTERLY_METRIC_KEYS,
+    );
+  }
+
+  const bsStdRatios = extractArray(bsStdBasic, "ratios", "data");
+  const bsStdA = extractArray(bsStdFinA, "financials", "data");
+  if (bsStdRatios || bsStdA) {
+    data.balanceSheetStandalone = buildFinancialTable(enrichBsRatios(bsStdRatios, bsStdA), BS_METRIC_KEYS);
+  }
+
+  const cfStdRatios = enrichCfRatios(extractArray(cfStdBasic, "ratios", "data"), cfStdA);
+  if (cfStdRatios) {
+    data.cashFlowStandalone = buildFinancialTable(cfStdRatios, CF_METRIC_KEYS);
+  }
+
+  // ─── Balance Sheet metrics source & Core Screener Ratios ───
   let bsMetricsSource: any = null;
-  if (bsRatios && Array.isArray(bsRatios)) {
-    bsMetricsSource = bsRatios.find((r: any) => r.header === "TTM") || bsRatios[0];
+  if (bsPrimaryBasic) {
+    bsMetricsSource = bsPrimaryBasic.find((r: any) => r.header === "TTM") || bsPrimaryBasic[0];
   }
 
-  // ─── Calculate Screener.in Core Ratios ───
-  const shares = metricsSource?.sharesOutstanding || metricsSource?.dilutedSharesOutstanding;
+  const shares = quoteInfo?.shares || metricsSource?.sharesOutstanding || metricsSource?.dilutedSharesOutstanding;
   let currentPriceCalculated: number | undefined;
-  if (profile.current_price || profile.price || profile.close) {
+  if (quoteInfo?.current_price) {
+    currentPriceCalculated = Number(quoteInfo.current_price);
+  } else if (profile.current_price || profile.price || profile.close) {
     currentPriceCalculated = Number(profile.current_price || profile.price || profile.close);
-  } else if (profile.market_cap && shares) {
-    currentPriceCalculated = (Number(profile.market_cap) * 10000000) / shares;
+  } else if (effectiveMarketCap && shares) {
+    currentPriceCalculated = (Number(effectiveMarketCap) * 10000000) / shares;
   }
 
   if (currentPriceCalculated) {
     data.currentPrice = { NSE: Math.round(currentPriceCalculated * 100) / 100 };
   }
 
-  // High / Low
   let highLowFormatted: string | undefined;
-  const highVal = profile.high_52 || profile.year_high || profile.high52;
-  const lowVal = profile.low_52 || profile.year_low || profile.low52;
+  const highVal = quoteInfo?.high52 ?? profile.high_52 ?? profile.year_high ?? profile.high52;
+  const lowVal = quoteInfo?.low52 ?? profile.low_52 ?? profile.year_low ?? profile.low52;
   if (highVal && lowVal) {
     highLowFormatted = `₹${Math.round(Number(highVal))} / ₹${Math.round(Number(lowVal))}`;
     data.yearHigh = Number(highVal);
     data.yearLow = Number(lowVal);
   }
 
-  // Stock P/E
+  const consPe = dailyPriceRatiosCons?.price_ratios?.[0]?.pe;
+  const stdPe = dailyPriceRatiosStd?.price_ratios?.[0]?.pe;
+  const rawPriceRatioPe = consPe != null && Number(consPe) > 0 ? consPe : (stdPe != null && Number(stdPe) > 0 ? stdPe : null);
   let stockPeFormatted: string | undefined;
   const netProfitCr = metricsSource?.netProfit ? metricsSource.netProfit / 10000000 : null;
-  if (profile.market_cap && netProfitCr && netProfitCr > 0) {
-    stockPeFormatted = (Number(profile.market_cap) / netProfitCr).toFixed(1);
+  if (rawPriceRatioPe != null) {
+    stockPeFormatted = Number(rawPriceRatioPe).toFixed(1);
+  } else if (effectiveMarketCap && netProfitCr && netProfitCr > 0) {
+    stockPeFormatted = (Number(effectiveMarketCap) / netProfitCr).toFixed(1);
   } else if (currentPriceCalculated && eps && eps > 0) {
     stockPeFormatted = (currentPriceCalculated / eps).toFixed(1);
   }
 
-  // ROCE = EBIT / Capital Employed * 100
+  const latestPrRatio = ratiosPrCons?.ratios?.[0] ?? ratiosPrStd?.ratios?.[0];
   let roceFormatted: string | undefined;
-  if (metricsSource?.ebit && bsMetricsSource) {
+  if (latestPrRatio?.returnOnCapital != null) {
+    roceFormatted = `${(Number(latestPrRatio.returnOnCapital) * 100).toFixed(1)} %`;
+  } else if (metricsSource?.ebit && bsMetricsSource) {
     const capEmployed = (bsMetricsSource.totalEquity || 0) + (bsMetricsSource.totalDebt || 0);
     if (capEmployed > 0) {
       roceFormatted = `${((metricsSource.ebit / capEmployed) * 100).toFixed(1)} %`;
     }
   }
 
-  // ROE = Net Profit / Total Equity * 100
   let roeFormatted: string | undefined;
-  if (metricsSource?.netProfit && bsMetricsSource?.totalEquity && bsMetricsSource.totalEquity > 0) {
+  if (latestPrRatio?.returnOnEquity != null) {
+    roeFormatted = `${(Number(latestPrRatio.returnOnEquity) * 100).toFixed(1)} %`;
+  } else if (metricsSource?.netProfit && bsMetricsSource?.totalEquity && bsMetricsSource.totalEquity > 0) {
     roeFormatted = `${((metricsSource.netProfit / bsMetricsSource.totalEquity) * 100).toFixed(1)} %`;
   }
 
-  // Dividend Yield = (Dividend Payout / P/E) * 100 approx or from profile
+  // Dividend Yield from TTM dividends or payout/PE
   let divYieldFormatted: string | undefined;
+  const oneYearUnix = Math.floor(Date.now() / 1000) - 365 * 86400;
+  const ttmDivSum = Array.isArray(caData)
+    ? caData
+        .filter((a: any) => a?.action === "dividend" && (a.timestamp_unix || 0) >= oneYearUnix && typeof (a.adj_amount ?? a.amount) === "number")
+        .reduce((sum: number, a: any) => sum + Number(a.adj_amount ?? a.amount), 0)
+    : 0;
+
   if (profile.dividend_yield) {
     divYieldFormatted = `${Number(profile.dividend_yield).toFixed(2)} %`;
+  } else if (ttmDivSum > 0 && currentPriceCalculated && currentPriceCalculated > 0) {
+    divYieldFormatted = `${((ttmDivSum / currentPriceCalculated) * 100).toFixed(2)} %`;
   } else if (metricsSource?.dividendPayout != null && stockPeFormatted) {
     const peNum = parseFloat(stockPeFormatted);
     if (peNum > 0) {
@@ -548,11 +1168,10 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
     }
   }
 
-  // ─── Build Key Ratios (grouped format for KeyRatios component) ───
+  // ─── Key Ratios ───
   type MetricItem = { displayName: string; value: string | number | null };
   const keyRatiosGrouped: Record<string, MetricItem[]> = {};
 
-  // Group 1: Valuation / Core Screener Ratios
   const valuation: MetricItem[] = [];
   if (marketCapFormatted) valuation.push({ displayName: "Market Cap", value: marketCapFormatted });
   if (currentPriceCalculated) valuation.push({ displayName: "Current Price", value: `₹${Math.round(currentPriceCalculated)}` });
@@ -567,7 +1186,6 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
   if (metricsSource?.salesPerShare) valuation.push({ displayName: "Sales Per Share", value: `₹${metricsSource.salesPerShare.toFixed(2)}` });
   if (valuation.length > 0) keyRatiosGrouped["Valuation"] = valuation;
 
-  // Group 2: Profitability
   const profitability: MetricItem[] = [];
   if (metricsSource?.operatingRevenue && metricsSource?.operatingProfit) {
     const opm = (metricsSource.operatingProfit / metricsSource.operatingRevenue) * 100;
@@ -579,7 +1197,6 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
   if (metricsSource?.netProfit) profitability.push({ displayName: "Net Profit", value: formatToCr(metricsSource.netProfit) });
   if (profitability.length > 0) keyRatiosGrouped["Profitability"] = profitability;
 
-  // Group 3: Balance Sheet Highlights
   const bsHighlights: MetricItem[] = [];
   if (bsMetricsSource?.totalAssets) bsHighlights.push({ displayName: "Total Assets", value: formatToCr(bsMetricsSource.totalAssets) });
   if (bsMetricsSource?.totalEquity) bsHighlights.push({ displayName: "Total Equity", value: formatToCr(bsMetricsSource.totalEquity) });
@@ -587,343 +1204,151 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
   if (bsMetricsSource?.totalCash) bsHighlights.push({ displayName: "Cash", value: formatToCr(bsMetricsSource.totalCash) });
   if (bsHighlights.length > 0) keyRatiosGrouped["Balance Sheet"] = bsHighlights;
 
-  // Group 4: Dividends & Shares
   const dividends: MetricItem[] = [];
-  if (metricsSource?.dividendPayout != null && metricsSource.dividendPayout !== null) dividends.push({ displayName: "Dividend Payout", value: `${(metricsSource.dividendPayout * 100).toFixed(1)}%` });
+  if (metricsSource?.dividendPayout != null) dividends.push({ displayName: "Dividend Payout", value: `${(metricsSource.dividendPayout * 100).toFixed(1)}%` });
   if (metricsSource?.tax != null) dividends.push({ displayName: "Tax Rate", value: `${(metricsSource.tax * 100).toFixed(1)}%` });
-  if (metricsSource?.sharesOutstanding) {
-    const sharesCr = metricsSource.sharesOutstanding / 10000000;
+  if (shares) {
+    const sharesCr = Number(shares) / 10000000;
     dividends.push({ displayName: "Shares Outstanding", value: `${sharesCr.toLocaleString("en-IN", { maximumFractionDigits: 2 })} Cr` });
   }
   if (dividends.length > 0) keyRatiosGrouped["Dividends & Shares"] = dividends;
 
-  // Set keyMetrics — flat and grouped
   data.keyMetrics = Object.keys(keyRatiosGrouped).length > 0 ? keyRatiosGrouped : undefined;
 
-  // ─── Build Balance Sheet table — screener.in format with calculated fields ───
-  if (bsRatios && Array.isArray(bsRatios)) {
-    // Pre-process: calculate derived fields for Balance Sheet
-    const enrichedBs = bsRatios.map((r: any) => {
-      const enriched = { ...r };
-      // Map FinEdge fields to screener field names
-      enriched.equityCapital = r.shareCapital;
-      enriched.reserves = r.totalReserves;
-      enriched.borrowings = r.totalDebt ?? ((r.longTermBorrowings || 0) + (r.shortTermBorrowings || 0));
-
-      // Total Liabilities (screener) = Equity + Reserves + Borrowings + Other Liabilities = totalEquityAndLiabilities
-      const totalLiab = r.totalEquityAndLiabilities || r.totalAssets;
-      enriched.totalLiabilitiesScreener = totalLiab;
-
-      // Other Liabilities = Total Liabilities - (Equity Capital + Reserves + Borrowings)
-      const eqCap = r.shareCapital || 0;
-      const res = r.totalReserves || 0;
-      const borrow = enriched.borrowings || 0;
-      if (totalLiab != null) {
-        const otherLiab = totalLiab - (eqCap + res + borrow);
-        enriched.otherLiabilities = otherLiab > 0 ? otherLiab : (r.totalPayables || null);
-      }
-
-      // Fixed Assets = tangibleBookValue (tangible assets = fixed assets approx.)
-      if (r.tangibleBookValue != null) {
-        enriched.fixedAssets = r.tangibleBookValue;
-      }
-
-      // CWIP & Investments (from FinEdge paid plan fields if present)
-      enriched.cwip = r.cwip ?? r.capitalWorkInProgress ?? null;
-      enriched.investments = r.investments ?? r.totalInvestments ?? null;
-
-      // Other Assets = Total Assets - Fixed Assets - CWIP - Investments
-      if (r.totalAssets != null) {
-        const knownDeductions = (enriched.fixedAssets || 0) + (enriched.cwip || 0) + (enriched.investments || 0);
-        const otherAssets = r.totalAssets - knownDeductions;
-        enriched.otherAssets = otherAssets > 0 ? otherAssets : (r.totalCash || 0) + (r.totalReceivables || 0);
-      }
-      return enriched;
-    });
-
-    data.balanceSheet = buildFinancialTable(enrichedBs, [
-      { key: "equityCapital", label: "Equity Capital" },
-      { key: "reserves", label: "Reserves" },
-      { key: "borrowings", label: "Borrowings" },
-      { key: "otherLiabilities", label: "Other Liabilities" },
-      { key: "totalLiabilitiesScreener", label: "Total Liabilities" },
-      { key: "fixedAssets", label: "Fixed Assets" },
-      { key: "cwip", label: "CWIP" },
-      { key: "investments", label: "Investments" },
-      { key: "otherAssets", label: "Other Assets" },
-      { key: "totalAssets", label: "Total Assets" },
-    ]);
+  // ─── Primary Balance Sheet & Cash Flow ───
+  if (bsPrimaryBasic || bsPrimaryFinA) {
+    data.balanceSheet = buildFinancialTable(enrichBsRatios(bsPrimaryBasic, bsPrimaryFinA), BS_METRIC_KEYS);
   }
-
-  // ─── Build Cash Flow table — with proper labels ───
-  const cfRatios = cfData?.ratios || cfData?.data || (Array.isArray(cfData) ? cfData : null);
-  if (cfRatios && Array.isArray(cfRatios)) {
-    data.cashFlow = buildFinancialTable(cfRatios, [
-      { key: "operatingCashFlow", label: "Cash from Operating Activity" },
-      { key: "investingCashFlow", label: "Cash from Investing Activity" },
-      { key: "financingCashFlow", label: "Cash from Financing Activity" },
-      { key: "fcf", label: "Free Cash Flow" },
-      { key: "capex", label: "Capital Expenditure" },
-      { key: "fcfPerShare", label: "FCF Per Share" },
-      { key: "cashFlowMargin", label: "Cash Flow Margin" },
-      { key: "newDebtIssued", label: "New Debt Issued" },
-      { key: "debtRepayment", label: "Debt Repayment" },
-      { key: "equityProceeds", label: "Equity Proceeds" },
-    ]);
+  const cfPrimaryRows = enrichCfRatios(cfPrimaryBasic, cfPrimaryFinA);
+  if (cfPrimaryRows) {
+    data.cashFlow = buildFinancialTable(cfPrimaryRows, CF_METRIC_KEYS);
   }
 
   // ─── Shareholding Pattern ───
-  // shData comes from /shareholding-pattern/{symbol}
-  // It may be an array, or an object wrapping the data
-  if (shData) {
-    if (Array.isArray(shData) && shData.length > 0) {
-      data.shareholding = shData;
-    } else if (typeof shData === "object") {
-      const shList = shData.data ?? shData.shareholdings ?? shData.summary ?? shData.pattern ?? shData.categories ?? [];
-      if (Array.isArray(shList) && shList.length > 0) {
-        data.shareholding = shList;
-      } else {
-        // The entire object might be the shareholding data itself (e.g. { promoters: [...], fiis: [...] })
-        data.shareholding = shData;
-      }
-    }
+  const shQuarterly = transformShareholdingPattern(shPatternQ, shSummaryQ);
+  const shYearly = transformShareholdingPattern(shPatternA, null);
+  if (shQuarterly.length > 0 || shYearly.length > 0) {
+    data.shareholding = {
+      quarterly: shQuarterly,
+      yearly: shYearly.length > 0 ? shYearly : shQuarterly,
+    };
   }
 
   // ─── Corporate Actions ───
-  if (caData) {
-    if (Array.isArray(caData) && caData.length > 0) {
-      data.stockCorporateActionData = caData;
-    } else if (typeof caData === "object") {
-      const caList = caData.data ?? caData.actions ?? caData.corporate_actions ?? caData.corporateActions ?? [];
-      if (Array.isArray(caList) && caList.length > 0) {
-        data.stockCorporateActionData = caList;
-      }
-    }
+  if (Array.isArray(caData) && caData.length > 0) {
+    data.stockCorporateActionData = caData.map((item: any) => ({
+      date: item.ex_date || (item.timestamp_unix ? new Date(item.timestamp_unix * 1000).toISOString().slice(0, 10) : ""),
+      type: item.action ? String(item.action).replace(/\b\w/g, (c) => c.toUpperCase()) : "Action",
+      purpose: item.action || item.dividend_type || "",
+      details: item.subject || (item.amount != null ? `Rs. ${item.amount}` : ""),
+    }));
   }
 
-  // ─── Documents (combine all document sources) ───
-  // Build a combined documents object from individual endpoints + combined /documents endpoint
+  // ─── Documents ───
   const combinedDocs: any = {};
 
-  // Use data from /documents/{symbol} as base if available
-  if (docsData && typeof docsData === "object") {
-    Object.assign(combinedDocs, docsData);
+  if (Array.isArray(annData) && annData.length > 0) {
+    combinedDocs.announcements = annData.slice(0, 20).map((a: any) => ({
+      title: a.category || "Corporate Announcement",
+      description: a.description || "",
+      date: a.announcement_date ? String(a.announcement_date).slice(0, 10) : "",
+      link: a.pdf_file_link || a.pdf_file_link_hist || "",
+    }));
   }
 
-  // Overlay data from individual endpoints if they returned data
-  if (annData) {
-    const annList = Array.isArray(annData) ? annData : annData.data ?? annData.announcements ?? [];
-    if (Array.isArray(annList) && annList.length > 0) {
-      combinedDocs.announcements = annList;
-    }
-  }
-  if (arData) {
-    const arList = Array.isArray(arData) ? arData : arData.data ?? arData.reports ?? arData.annualReports ?? [];
-    if (Array.isArray(arList) && arList.length > 0) {
-      combinedDocs.annualReports = arList;
-    }
-  }
-  if (crData) {
-    const crList = Array.isArray(crData) ? crData : crData.data ?? crData.ratings ?? crData.creditRatings ?? [];
-    if (Array.isArray(crList) && crList.length > 0) {
-      combinedDocs.creditRatings = crList;
-    }
-  }
-  if (ccData) {
-    const ccList = Array.isArray(ccData) ? ccData : ccData.data ?? ccData.concalls ?? ccData.transcripts ?? [];
-    if (Array.isArray(ccList) && ccList.length > 0) {
-      combinedDocs.concalls = ccList;
-    }
+  const rawReports = reportsData?.reports || (Array.isArray(reportsData) ? reportsData : []);
+  if (Array.isArray(rawReports) && rawReports.length > 0) {
+    combinedDocs.annualReports = rawReports.map((r: any) => ({
+      title: `Financial Year ${r.year || r.period || ""}`.trim(),
+      year: r.year,
+      period: r.period,
+      link: r.nse_url || r.bse_url || "",
+      source: r.nse_url ? "from nse" : (r.bse_url ? "from bse" : ""),
+    }));
   }
 
-  // Only set documents if we have any data
+  if (Array.isArray(crData) && crData.length > 0) {
+    combinedDocs.creditRatings = crData.slice(0, 15).map((cr: any) => ({
+      title: cr.announcement_date ? `Rating update (${String(cr.announcement_date).slice(0, 10)})` : (cr.category || "Credit Rating"),
+      desc: cr.description || "",
+      link: cr.pdf_file_link || cr.pdf_file_link_hist || "",
+    }));
+  }
+
+  const concalls = transformConcalls(
+    Array.isArray(transcriptsData) ? transcriptsData : [],
+    Array.isArray(presentationsData) ? presentationsData : [],
+  );
+  if (concalls.length > 0) {
+    combinedDocs.concalls = concalls;
+  }
+
   if (Object.keys(combinedDocs).length > 0) {
     data.documents = combinedDocs;
   }
 
-  // ─── Segment Revenue (Revenue by segment / Insights) ───
-  if (segAnnualData?.segment_revenues || segQuarterlyData?.segment_revenues) {
+  // ─── Segment Revenue ───
+  const segAnnual = segAnnualC?.segment_revenues ? segAnnualC : segAnnualS;
+  const segQuarterly = segQuarterlyC?.segment_revenues ? segQuarterlyC : segQuarterlyS;
+  if (segAnnual?.segment_revenues || segQuarterly?.segment_revenues) {
     data.segmentRevenue = {
-      annual: segAnnualData?.segment_revenues || [],
-      quarterly: segQuarterlyData?.segment_revenues || [],
+      annual: segAnnual?.segment_revenues || [],
+      quarterly: segQuarterly?.segment_revenues || [],
     };
-  }
-
-  // ── Batch 3: Standalone financials (statement_type=c) ──
-  // On free tier these may return the same data or empty; on paid tier they return standalone figures.
-  await delay(300);
-
-  const [plStandalone, bsStandalone, cfStandalone] = await Promise.all([
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=c&statement_code=pl`),
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=c&statement_code=bs`),
-    finedgeFetchSafe(`/basic-financials/${encodeURIComponent(symbol)}?statement_type=c&statement_code=cf`),
-  ]);
-
-  // ─── Build Standalone P&L table ───
-  const plStandaloneRatios = plStandalone?.ratios || plStandalone?.data || (Array.isArray(plStandalone) ? plStandalone : null);
-  if (plStandaloneRatios && Array.isArray(plStandaloneRatios)) {
-    const enrichedStandalone = plStandaloneRatios.map((r: any) => {
-      const enriched = { ...r };
-      if (r.operatingProfit != null && r.operatingRevenue != null && r.operatingRevenue !== 0) {
-        enriched.opm = r.operatingProfit / r.operatingRevenue;
-      }
-      if (r.ebitda != null && r.ebit != null) {
-        enriched.depreciation = r.ebitda - r.ebit;
-      }
-      if (r.ebitda != null && r.operatingProfit != null) {
-        const diff = r.ebitda - r.operatingProfit;
-        if (diff >= 0) enriched.otherIncome = diff;
-      }
-      if (r.operatingProfit != null && enriched.otherIncome != null && enriched.depreciation != null && r.ebit != null) {
-        const interest = r.operatingProfit + enriched.otherIncome - enriched.depreciation - r.ebit;
-        if (interest > 0) enriched.interest = interest;
-      }
-      if (r.ebit != null) enriched.profitBeforeTax = r.ebit;
-      if (r.ebit != null && r.tax != null) enriched.netProfit = r.ebit * (1 - r.tax);
-      const shares = r.sharesOutstanding || r.dilutedSharesOutstanding;
-      if (enriched.netProfit != null && shares) enriched.epsInRs = enriched.netProfit / shares;
-      return enriched;
-    });
-
-    data.profitLossStandalone = buildFinancialTable(enrichedStandalone, [
-      { key: "operatingRevenue", label: "Sales" },
-      { key: "operatingExpenses", label: "Expenses" },
-      { key: "operatingProfit", label: "Operating Profit" },
-      { key: "opm", label: "OPM %" },
-      { key: "otherIncome", label: "Other Income" },
-      { key: "interest", label: "Interest" },
-      { key: "depreciation", label: "Depreciation" },
-      { key: "profitBeforeTax", label: "Profit before tax" },
-      { key: "tax", label: "Tax %" },
-      { key: "netProfit", label: "Net Profit" },
-      { key: "epsInRs", label: "EPS in Rs" },
-      { key: "dividendPayout", label: "Dividend Payout %" },
-    ]);
-
-    data.quarterlyResultsStandalone = buildFinancialTable(enrichedStandalone, [
-      { key: "operatingRevenue", label: "Sales" },
-      { key: "operatingExpenses", label: "Expenses" },
-      { key: "operatingProfit", label: "Operating Profit" },
-      { key: "opm", label: "OPM %" },
-      { key: "otherIncome", label: "Other Income" },
-      { key: "interest", label: "Interest" },
-      { key: "depreciation", label: "Depreciation" },
-      { key: "profitBeforeTax", label: "Profit before tax" },
-      { key: "tax", label: "Tax %" },
-      { key: "netProfit", label: "Net Profit" },
-      { key: "epsInRs", label: "EPS in Rs" },
-    ]);
-  }
-
-  // ─── Build Standalone Balance Sheet table ───
-  const bsStandaloneRatios = bsStandalone?.ratios || bsStandalone?.data || (Array.isArray(bsStandalone) ? bsStandalone : null);
-  if (bsStandaloneRatios && Array.isArray(bsStandaloneRatios)) {
-    const enrichedBsStandalone = bsStandaloneRatios.map((r: any) => {
-      const enriched = { ...r };
-      enriched.equityCapital = r.shareCapital;
-      enriched.reserves = r.totalReserves;
-      enriched.borrowings = r.totalDebt ?? ((r.longTermBorrowings || 0) + (r.shortTermBorrowings || 0));
-      const totalLiab = r.totalEquityAndLiabilities || r.totalAssets;
-      enriched.totalLiabilitiesScreener = totalLiab;
-      const eqCap = r.shareCapital || 0;
-      const res = r.totalReserves || 0;
-      const borrow = enriched.borrowings || 0;
-      if (totalLiab != null) {
-        const otherLiab = totalLiab - (eqCap + res + borrow);
-        enriched.otherLiabilities = otherLiab > 0 ? otherLiab : (r.totalPayables || null);
-      }
-      if (r.tangibleBookValue != null) enriched.fixedAssets = r.tangibleBookValue;
-      enriched.cwip = r.cwip ?? r.capitalWorkInProgress ?? null;
-      enriched.investments = r.investments ?? r.totalInvestments ?? null;
-      if (r.totalAssets != null) {
-        const knownDeductions = (enriched.fixedAssets || 0) + (enriched.cwip || 0) + (enriched.investments || 0);
-        const otherAssets = r.totalAssets - knownDeductions;
-        enriched.otherAssets = otherAssets > 0 ? otherAssets : (r.totalCash || 0) + (r.totalReceivables || 0);
-      }
-      return enriched;
-    });
-
-    data.balanceSheetStandalone = buildFinancialTable(enrichedBsStandalone, [
-      { key: "equityCapital", label: "Equity Capital" },
-      { key: "reserves", label: "Reserves" },
-      { key: "borrowings", label: "Borrowings" },
-      { key: "otherLiabilities", label: "Other Liabilities" },
-      { key: "totalLiabilitiesScreener", label: "Total Liabilities" },
-      { key: "fixedAssets", label: "Fixed Assets" },
-      { key: "cwip", label: "CWIP" },
-      { key: "investments", label: "Investments" },
-      { key: "otherAssets", label: "Other Assets" },
-      { key: "totalAssets", label: "Total Assets" },
-    ]);
-  }
-
-  // ─── Build Standalone Cash Flow table ───
-  const cfStandaloneRatios = cfStandalone?.ratios || cfStandalone?.data || (Array.isArray(cfStandalone) ? cfStandalone : null);
-  if (cfStandaloneRatios && Array.isArray(cfStandaloneRatios)) {
-    data.cashFlowStandalone = buildFinancialTable(cfStandaloneRatios, [
-      { key: "operatingCashFlow", label: "Cash from Operating Activity" },
-      { key: "investingCashFlow", label: "Cash from Investing Activity" },
-      { key: "financingCashFlow", label: "Cash from Financing Activity" },
-      { key: "fcf", label: "Free Cash Flow" },
-      { key: "capex", label: "Capital Expenditure" },
-      { key: "fcfPerShare", label: "FCF Per Share" },
-      { key: "cashFlowMargin", label: "Cash Flow Margin" },
-      { key: "newDebtIssued", label: "New Debt Issued" },
-      { key: "debtRepayment", label: "Debt Repayment" },
-      { key: "equityProceeds", label: "Equity Proceeds" },
-    ]);
   }
 
   // ─── Peer Comparison List ───
   const peerSymbols: string[] = peersData?.peers || [];
   if (peerSymbols.length > 0) {
-    const peersList: any[] = [];
+    const peersList: any[] = [
+      {
+        tickerId: symbol,
+        companyName: profile.name || symbol,
+        price: currentPriceCalculated ? `₹${Math.round(currentPriceCalculated).toLocaleString("en-IN")}` : "—",
+        priceToEarningsValueRatio: stockPeFormatted || "—",
+        marketCap: effectiveMarketCap ? `₹${Math.round(Number(effectiveMarketCap)).toLocaleString("en-IN")}` : "—",
+        dividendYieldIndicatedAnnualDividend: divYieldFormatted || "—",
+        returnOnAverageEquityTrailing12Month: roeFormatted || "—",
+        returnOnCapitalEmployed: roceFormatted || "—",
+        isCurrent: true,
+      },
+    ];
 
-    // Current stock row
-    peersList.push({
-      tickerId: symbol,
-      companyName: profile.name || symbol,
-      price: currentPriceCalculated ? `₹${Math.round(currentPriceCalculated).toLocaleString("en-IN")}` : "—",
-      priceToEarningsValueRatio: stockPeFormatted || "—",
-      marketCap: profile.market_cap ? `₹${Math.round(Number(profile.market_cap)).toLocaleString("en-IN")}` : "—",
-      dividendYieldIndicatedAnnualDividend: divYieldFormatted || "—",
-      returnOnAverageEquityTrailing12Month: roeFormatted || "—",
-      returnOnCapitalEmployed: roceFormatted || "—",
-      isCurrent: true,
-    });
+    const otherSyms = peerSymbols.filter((p) => p.toUpperCase() !== symbol.toUpperCase()).slice(0, 5);
+    if (otherSyms.length > 0) {
+      await delay(200);
+      const quoteQuery = otherSyms.map((s) => `symbol=${encodeURIComponent(s)}`).join("&");
+      const [peerQuotes, ...peerDetails] = await Promise.all([
+        finedgeFetchSafe(`/quote?${quoteQuery}`),
+        ...otherSyms.map(async (p) => {
+          const ep = encodeURIComponent(p);
+          const [prof, dpr, ratiosPr] = await Promise.all([
+            finedgeFetchSafe(`/company-profile/${ep}`),
+            finedgeFetchSafe(`/daily-price-ratios/${ep}?statement_type=c`),
+            finedgeFetchSafe(`/ratios/${ep}?statement_type=c&ratio_type=pr`),
+          ]);
+          return { sym: p, prof, dpr, ratiosPr };
+        }),
+      ]);
 
-    // Other peer stocks
-    const otherSyms = peerSymbols.filter((p) => p.toUpperCase() !== symbol.toUpperCase()).slice(0, 7);
-    const otherProfiles = await Promise.all(
-      otherSyms.map(async (p) => {
-        const prof = await finedgeFetchSafe(`/company-profile/${encodeURIComponent(p)}`);
-        return { sym: p, prof };
-      })
-    );
+      for (const { sym, prof, dpr, ratiosPr } of peerDetails) {
+        const pq = peerQuotes?.[sym];
+        const pPrice = pq?.current_price ?? prof?.current_price ?? prof?.price;
+        const pMarCap = pq?.market_cap ?? prof?.market_cap;
+        const pPe = dpr?.price_ratios?.[0]?.pe ?? prof?.pe;
+        const pPr = ratiosPr?.ratios?.[0];
+        const pRoe = pPr?.returnOnEquity != null ? `${(Number(pPr.returnOnEquity) * 100).toFixed(1)} %` : (prof?.roe ? `${Number(prof.roe).toFixed(1)} %` : "—");
+        const pRoce = pPr?.returnOnCapital != null ? `${(Number(pPr.returnOnCapital) * 100).toFixed(1)} %` : (prof?.roce ? `${Number(prof.roce).toFixed(1)} %` : "—");
 
-    for (const { sym, prof } of otherProfiles) {
-      if (prof && (prof.name || prof.market_cap)) {
         peersList.push({
-          tickerId: prof.symbol || sym,
-          companyName: prof.name || sym,
-          price: prof.current_price ? `₹${Math.round(Number(prof.current_price)).toLocaleString("en-IN")}` : (prof.price ? `₹${prof.price}` : "—"),
-          priceToEarningsValueRatio: prof.pe ? Number(prof.pe).toFixed(1) : "—",
-          marketCap: prof.market_cap ? `₹${Math.round(Number(prof.market_cap)).toLocaleString("en-IN")}` : "—",
-          dividendYieldIndicatedAnnualDividend: prof.dividend_yield ? `${Number(prof.dividend_yield).toFixed(2)} %` : "—",
-          returnOnAverageEquityTrailing12Month: prof.roe ? `${Number(prof.roe).toFixed(1)} %` : "—",
-          returnOnCapitalEmployed: prof.roce ? `${Number(prof.roce).toFixed(1)} %` : "—",
-          isCurrent: false,
-        });
-      } else {
-        peersList.push({
-          tickerId: sym,
-          companyName: sym,
-          price: "—",
-          priceToEarningsValueRatio: "—",
-          marketCap: "—",
-          dividendYieldIndicatedAnnualDividend: "—",
-          returnOnAverageEquityTrailing12Month: "—",
-          returnOnCapitalEmployed: "—",
+          tickerId: prof?.symbol || sym,
+          companyName: prof?.name || sym,
+          price: pPrice != null ? `₹${Math.round(Number(pPrice)).toLocaleString("en-IN")}` : "—",
+          priceToEarningsValueRatio: pPe != null ? Number(pPe).toFixed(1) : "—",
+          marketCap: pMarCap != null ? `₹${Math.round(Number(pMarCap)).toLocaleString("en-IN")}` : "—",
+          dividendYieldIndicatedAnnualDividend: prof?.dividend_yield ? `${Number(prof.dividend_yield).toFixed(2)} %` : "—",
+          returnOnAverageEquityTrailing12Month: pRoe,
+          returnOnCapitalEmployed: pRoce,
           isCurrent: false,
         });
       }
@@ -938,7 +1363,6 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
     expiresAt: Date.now() + COMPANY_DATA_TTL,
   });
 
-  // Prevent cache from growing unbounded
   if (companyCache.size > 200) {
     const oldestKey = companyCache.keys().next().value;
     if (oldestKey) companyCache.delete(oldestKey);

@@ -10,6 +10,7 @@ type Props = {
 
 const HIGHLIGHT_METRICS = [
   "operating profit",
+  "financing profit",
   "profit before tax",
   "net profit",
   "total liabilities",

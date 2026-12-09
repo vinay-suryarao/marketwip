@@ -68,6 +68,7 @@ export default function AnalyzerSearch() {
     const symbol = stock.id || stock.name;
     setQuery(stock.name);
     setIsOpen(false);
+    window.dispatchEvent(new Event("mwip:nav-start"));
     router.push(`/analyzer/${encodeURIComponent(symbol)}`);
   }
 
@@ -81,6 +82,7 @@ export default function AnalyzerSearch() {
     } else {
       // Direct search by query text
       setIsOpen(false);
+      window.dispatchEvent(new Event("mwip:nav-start"));
       router.push(`/analyzer/${encodeURIComponent(trimmed)}`);
     }
   }

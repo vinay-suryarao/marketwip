@@ -24,13 +24,20 @@ export default function ShareholdingPattern({ shareholding }: Props) {
       return { periods: [], categoryRows: [] };
     }
 
-    // Handle object wrapper
+    // Handle object wrapper ({ quarterly, yearly } or { data, ... })
     let rawList: any[] = [];
     if (Array.isArray(shareholding)) {
       rawList = shareholding;
     } else if (typeof shareholding === "object") {
-      rawList = shareholding.data ?? shareholding.shareholdings ?? shareholding.summary ?? shareholding.pattern ?? shareholding.categories ?? [];
-      if (!Array.isArray(rawList)) rawList = [];
+      if (Array.isArray(shareholding.quarterly) || Array.isArray(shareholding.yearly)) {
+        rawList =
+          viewMode === "Yearly"
+            ? (shareholding.yearly?.length ? shareholding.yearly : shareholding.quarterly) || []
+            : (shareholding.quarterly?.length ? shareholding.quarterly : shareholding.yearly) || [];
+      } else {
+        rawList = shareholding.data ?? shareholding.shareholdings ?? shareholding.summary ?? shareholding.pattern ?? shareholding.categories ?? [];
+        if (!Array.isArray(rawList)) rawList = [];
+      }
     }
 
     if (rawList.length === 0) {
@@ -105,7 +112,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
     })).filter((r) => Object.keys(r.values).length > 0);
 
     return { periods: periodList, categoryRows: builtRows.length > 0 ? builtRows : [] };
-  }, [shareholding]);
+  }, [shareholding, viewMode]);
 
   // Always show the section — show empty state if no data (free plan)
   const hasData = categoryRows.length > 0 && periods.length > 0;
@@ -162,7 +169,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
             <table className="w-full min-w-[700px] text-right text-sm">
               <thead>
                 <tr className="border-b border-[#eef3fb]">
-                  <th className="py-3 text-left text-xs font-bold text-[#8599c1]"></th>
+                  <th className="sticky left-0 z-10 bg-white py-3 text-left text-xs font-bold text-[#8599c1]"></th>
                   {periods.map((p) => (
                     <th
                       key={p}
@@ -182,13 +189,8 @@ export default function ShareholdingPattern({ shareholding }: Props) {
                       key={idx}
                       className="border-b border-[#f1f5f9] transition hover:bg-[#f8fafc]"
                     >
-                      <td className="whitespace-nowrap py-3.5 text-left font-medium text-[#334155]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>{row.label}</span>
-                          {!isShareholders && (
-                            <span className="text-xs text-[#818cf8] font-bold">+</span>
-                          )}
-                        </span>
+                      <td className="sticky left-0 z-10 bg-white whitespace-nowrap py-3.5 pr-4 text-left font-medium text-[#334155]">
+                        <span>{row.label}</span>
                       </td>
                       {periods.map((p) => {
                         const val = row.values[p];

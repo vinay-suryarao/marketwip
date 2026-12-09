@@ -37,7 +37,7 @@ export type CompanyData = {
   balanceSheetStandalone?: FinancialRow[];
   cashFlowStandalone?: FinancialRow[];
 
-  shareholding?: ShareholdingCategory[];
+  shareholding?: ShareholdingCategory[] | { quarterly?: any[]; yearly?: any[] } | any;
 
   peerCompanyList?: PeerRow[];
 

@@ -8,7 +8,8 @@ export async function uploadImageToImgBB(imageFile: File): Promise<string> {
   });
 
   if (!response.ok) {
-    throw new Error("Image upload failed");
+    const errPayload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(errPayload?.message || "Image upload failed");
   }
 
   const payload = (await response.json()) as { imageUrl: string };

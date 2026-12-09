@@ -1,24 +1,59 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 type Props = {
   documents?: any;
 };
 
+const IMPORTANT_RE =
+  /result|financial|dividend|bonus|split|rights|buyback|merger|demerger|amalgamation|acquisition|order|contract|bagging|award|board meeting|outcome|allotment|credit rating|presentation|transcript|expansion|joint venture|\bmou\b/i;
+
+function AnnouncementItem({ a }: { a: any }) {
+  const title = a.title || a.headline || a.subject || "Announcement";
+  const link = a.link || a.url;
+  const hasValidLink = typeof link === "string" && link.trim().length > 0 && link !== "#";
+
+  return (
+    <div className="group">
+      {hasValidLink ? (
+        <a
+          href={link}
+          target="_blank"
+          rel="noreferrer"
+          className="text-sm font-semibold text-[#4f46e5] group-hover:underline leading-snug line-clamp-2"
+        >
+          {title}
+        </a>
+      ) : (
+        <p className="text-sm font-semibold text-[#1e293b] leading-snug line-clamp-2">
+          {title}
+        </p>
+      )}
+      <p className="mt-1 text-xs text-[#64748b] line-clamp-2">
+        {a.date ? `${a.date} - ` : ""}
+        {a.desc || a.description || a.details || a.summary || ""}
+      </p>
+    </div>
+  );
+}
+
 export default function Documents({ documents }: Props) {
-  const [announcementTab, setAnnouncementTab] = useState<"Recent" | "Important" | "Search" | "All">("Recent");
+  const [announcementTab, setAnnouncementTab] = useState<"Recent" | "Important" | "Search">("Recent");
+  const [announcementQuery, setAnnouncementQuery] = useState("");
+  const [showAllModal, setShowAllModal] = useState(false);
+  const [modalQuery, setModalQuery] = useState("");
   const [showAllAnnouncements, setShowAllAnnouncements] = useState(false);
   const [showAllReports, setShowAllReports] = useState(false);
   const [showAllRatings, setShowAllRatings] = useState(false);
   const [showAllConcalls, setShowAllConcalls] = useState(false);
 
   // Parse data from API — supports multiple response shapes
-  const announcements: any[] = (() => {
+  const announcements: any[] = useMemo(() => {
     if (!documents) return [];
     const src = documents.announcements || documents.data?.announcements || [];
     return Array.isArray(src) ? src : [];
-  })();
+  }, [documents]);
 
   const annualReports: any[] = (() => {
     if (!documents) return [];
@@ -38,6 +73,33 @@ export default function Documents({ documents }: Props) {
     return Array.isArray(src) ? src : [];
   })();
 
+  const filteredAnnouncements = useMemo(() => {
+    if (announcementTab === "Important") {
+      return announcements.filter((a) => {
+        const text = `${a.title || ""} ${a.headline || ""} ${a.subject || ""} ${a.desc || ""} ${a.description || ""}`;
+        return IMPORTANT_RE.test(text);
+      });
+    }
+    if (announcementTab === "Search") {
+      const q = announcementQuery.trim().toLowerCase();
+      if (!q) return announcements;
+      return announcements.filter((a) => {
+        const text = `${a.title || ""} ${a.headline || ""} ${a.subject || ""} ${a.desc || ""} ${a.description || ""} ${a.date || ""}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+    return announcements;
+  }, [announcements, announcementTab, announcementQuery]);
+
+  const modalFilteredAnnouncements = useMemo(() => {
+    const q = modalQuery.trim().toLowerCase();
+    if (!q) return announcements;
+    return announcements.filter((a) => {
+      const text = `${a.title || ""} ${a.headline || ""} ${a.subject || ""} ${a.desc || ""} ${a.description || ""} ${a.date || ""}`.toLowerCase();
+      return text.includes(q);
+    });
+  }, [announcements, modalQuery]);
+
   const hasAnyData = announcements.length > 0 || annualReports.length > 0 || creditRatings.length > 0 || concalls.length > 0;
 
   return (
@@ -54,51 +116,69 @@ export default function Documents({ documents }: Props) {
 
             {/* Sub-tabs */}
             <div className="mt-3 flex items-center gap-1 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-1 text-xs">
-              {(["Recent", "Important", "Search", "All"] as const).map((tab) => (
+              {(["Recent", "Important", "Search"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
-                  onClick={() => setAnnouncementTab(tab)}
-                  className={`flex-1 rounded-md py-1 font-semibold transition ${
+                  onClick={() => {
+                    setAnnouncementTab(tab);
+                    setShowAllAnnouncements(false);
+                  }}
+                  className={`flex-1 rounded-md py-1 font-semibold transition cursor-pointer ${
                     announcementTab === tab
                       ? "bg-white text-[#4f46e5] shadow-xs"
                       : "text-[#64748b] hover:text-[#1e293b]"
                   }`}
                 >
-                  {tab === "All" ? "All ↗" : tab}
+                  {tab}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setShowAllModal(true)}
+                className="flex-1 rounded-md py-1 font-semibold text-[#64748b] transition hover:bg-white hover:text-[#4f46e5] cursor-pointer"
+              >
+                All ↗
+              </button>
             </div>
+
+            {/* Search input when Search tab is active */}
+            {announcementTab === "Search" && (
+              <div className="mt-3">
+                <input
+                  type="search"
+                  autoFocus
+                  value={announcementQuery}
+                  onChange={(e) => setAnnouncementQuery(e.target.value)}
+                  placeholder="Search announcements..."
+                  className="w-full rounded-lg border border-[#d8e2f5] bg-[#f8fafc] px-3 py-1.5 text-xs font-medium text-[#1e293b] outline-none transition placeholder:text-[#94a3b8] focus:border-[#4f46e5] focus:bg-white"
+                />
+              </div>
+            )}
 
             {/* List */}
             <div className="mt-4 flex-1 space-y-4">
-              {announcements.length > 0 ? (
-                (showAllAnnouncements ? announcements : announcements.slice(0, 2)).map((a: any, idx: number) => (
-                  <div key={idx} className="group">
-                    <a
-                      href={a.link || a.url || "#"}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-sm font-semibold text-[#4f46e5] group-hover:underline leading-snug line-clamp-2"
-                    >
-                      {a.title || a.headline || a.subject || "Announcement"}
-                    </a>
-                    <p className="mt-1 text-xs text-[#64748b] line-clamp-2">
-                      {a.date ? `${a.date} - ` : ""}
-                      {a.desc || a.description || a.details || a.summary || ""}
-                    </p>
-                  </div>
+              {filteredAnnouncements.length > 0 ? (
+                (showAllAnnouncements ? filteredAnnouncements : filteredAnnouncements.slice(0, 2)).map((a: any, idx: number) => (
+                  <AnnouncementItem key={`${announcementTab}-${idx}`} a={a} />
                 ))
               ) : (
-                <p className="text-xs text-[#94a3b8]">No announcements available</p>
+                <p className="text-xs text-[#94a3b8]">
+                  {announcementTab === "Important"
+                    ? "No important announcements found"
+                    : announcementTab === "Search" && announcementQuery.trim()
+                      ? `No announcements matching "${announcementQuery}"`
+                      : "No announcements available"}
+                </p>
               )}
             </div>
 
-            {announcements.length > 2 && (
+            {filteredAnnouncements.length > 2 && (
               <button
                 type="button"
                 onClick={() => setShowAllAnnouncements(!showAllAnnouncements)}
-                className="mt-4 flex w-full items-center justify-center pt-2 text-[#94a3b8] hover:text-[#4f46e5]"
+                className="mt-4 flex w-full items-center justify-center pt-2 text-[#94a3b8] hover:text-[#4f46e5] cursor-pointer"
+                aria-label={showAllAnnouncements ? "Show fewer announcements" : "Show more announcements"}
               >
                 <svg
                   className={`h-4 w-4 transform transition-transform ${showAllAnnouncements ? "rotate-180" : ""}`}
@@ -285,7 +365,7 @@ export default function Documents({ documents }: Props) {
           </div>
         </div>
       ) : (
-        /* Empty state — shown when API returns no data (free plan) */
+        /* Empty state — shown when API returns no data */
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-4">
           {/* Announcements card */}
           <div className="flex flex-col rounded-2xl border border-[#e2e8f0] bg-white p-5">
@@ -296,7 +376,7 @@ export default function Documents({ documents }: Props) {
               ))}
             </div>
             <div className="mt-6 flex flex-1 items-center justify-center">
-              <p className="text-xs text-[#94a3b8]">Available with paid plan</p>
+              <p className="text-xs text-[#94a3b8]">No announcements available</p>
             </div>
           </div>
 
@@ -304,7 +384,7 @@ export default function Documents({ documents }: Props) {
           <div className="flex flex-col rounded-2xl border border-[#e2e8f0] bg-white p-5">
             <h3 className="text-base font-bold text-[#1e293b]">Annual reports</h3>
             <div className="mt-6 flex flex-1 items-center justify-center">
-              <p className="text-xs text-[#94a3b8]">Available with paid plan</p>
+              <p className="text-xs text-[#94a3b8]">No annual reports available</p>
             </div>
           </div>
 
@@ -312,7 +392,7 @@ export default function Documents({ documents }: Props) {
           <div className="flex flex-col rounded-2xl border border-[#e2e8f0] bg-white p-5">
             <h3 className="text-base font-bold text-[#1e293b]">Credit ratings</h3>
             <div className="mt-6 flex flex-1 items-center justify-center">
-              <p className="text-xs text-[#94a3b8]">Available with paid plan</p>
+              <p className="text-xs text-[#94a3b8]">No credit ratings available</p>
             </div>
           </div>
 
@@ -325,7 +405,60 @@ export default function Documents({ documents }: Props) {
               </span>
             </div>
             <div className="mt-6 flex flex-1 items-center justify-center">
-              <p className="text-xs text-[#94a3b8]">Available with paid plan</p>
+              <p className="text-xs text-[#94a3b8]">No concalls available</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* All Announcements Modal */}
+      {showAllModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs"
+          onClick={() => setShowAllModal(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#eef3fb] px-6 py-4">
+              <div>
+                <h3 className="text-lg font-extrabold text-[#173462]">All Corporate Announcements</h3>
+                <p className="text-xs text-[#64748b]">{announcements.length} announcement{announcements.length !== 1 ? "s" : ""}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAllModal(false)}
+                className="text-[#8599c1] hover:text-[#173462] transition cursor-pointer"
+                aria-label="Close announcements modal"
+              >
+                <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="border-b border-[#eef3fb] px-6 py-3">
+              <input
+                type="search"
+                autoFocus
+                value={modalQuery}
+                onChange={(e) => setModalQuery(e.target.value)}
+                placeholder="Search all announcements..."
+                className="w-full rounded-xl border border-[#d8e2f5] bg-[#f8fafc] px-3.5 py-2 text-xs sm:text-sm font-medium text-[#1e293b] outline-none focus:border-[#4f46e5] focus:bg-white"
+              />
+            </div>
+
+            <div className="overflow-y-auto p-6 space-y-4">
+              {modalFilteredAnnouncements.length > 0 ? (
+                modalFilteredAnnouncements.map((a: any, idx: number) => (
+                  <div key={idx} className="border-b border-[#eef3fb] pb-3 last:border-0 last:pb-0">
+                    <AnnouncementItem a={a} />
+                  </div>
+                ))
+              ) : (
+                <p className="py-8 text-center text-sm text-[#94a3b8]">No announcements match your search.</p>
+              )}
             </div>
           </div>
         </div>

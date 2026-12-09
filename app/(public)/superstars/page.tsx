@@ -25,6 +25,7 @@ type Transaction = {
 
 type Superstar = {
   name: string;
+  category?: "individual" | "institutional" | "fii";
   portfolioValue?: number;
   portfolioValueChange?: number;
   numberOfStocks?: number;
@@ -37,6 +38,7 @@ type Superstar = {
 type SuperstarsData = {
   investors: Superstar[];
   lastUpdated?: string;
+  trackedStocksCount?: number;
   error?: string;
 };
 
@@ -91,11 +93,14 @@ export default function SuperstarsPage() {
   }, []);
 
   const investors = data?.investors || [];
+  const byCategory = investors.some((inv) => inv.category)
+    ? investors.filter((inv) => inv.category === activeTab)
+    : investors;
   const filtered = searchQuery.trim()
-    ? investors.filter((inv) =>
+    ? byCategory.filter((inv) =>
         inv.name.toLowerCase().includes(searchQuery.toLowerCase()),
       )
-    : investors;
+    : byCategory;
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const paginated = filtered.slice((currentPage - 1) * perPage, currentPage * perPage);
@@ -214,7 +219,14 @@ export default function SuperstarsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {paginated.map((inv, idx) => {
+                  {paginated.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-5 py-12 text-center text-sm font-medium text-[#6074a0]">
+                        No investors found in this category{searchQuery.trim() ? ` matching "${searchQuery}"` : ""}.
+                      </td>
+                    </tr>
+                  ) : (
+                    paginated.map((inv, idx) => {
                     const changeIsPositive =
                       typeof inv.portfolioValueChange === "number" && inv.portfolioValueChange >= 0;
                     return (
@@ -338,7 +350,8 @@ export default function SuperstarsPage() {
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
