@@ -85,7 +85,7 @@ export default function SuperstarsPage() {
           setData(json);
         }
       } catch {
-        setError("Failed to load superstars data. This feature requires a paid FinEdge plan.");
+        setError("Failed to load superstars portfolio data. Please try again later.");
       } finally {
         setLoading(false);
       }
@@ -163,7 +163,7 @@ export default function SuperstarsPage() {
           </div>
           <h2 className="text-xl font-extrabold text-[#d92b4a]">Feature Not Available</h2>
           <p className="mx-auto mt-3 max-w-lg text-sm text-[#6074a0]">
-            {error || "Superstars portfolio data requires a paid FinEdge API plan. Upgrade your plan to unlock this feature."}
+            {error || "Superstars portfolio data is currently unavailable."}
           </p>
           <Link
             href="/analyzer"

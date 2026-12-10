@@ -231,7 +231,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
           </svg>
           <p className="text-sm font-bold text-[#6074a0]">Shareholding data not available</p>
           <p className="mt-1 text-xs text-[#8599c1]">
-            This data will appear automatically when available in your FinEdge plan.
+            This data is not currently reported for this company.
           </p>
         </div>
       )}

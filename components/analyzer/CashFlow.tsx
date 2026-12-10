@@ -56,10 +56,10 @@ export default function CashFlow({ rows, standaloneRows }: Props) {
               {columns.map((col, idx) => (
                 <th
                   key={col}
-                  className={`whitespace-nowrap px-3 py-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#6074a0] ${
+                  className={`px-3 py-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#6074a0] ${
                     idx === 0
-                      ? "sticky left-0 z-10 bg-white text-left"
-                      : ""
+                      ? "sticky left-0 z-10 w-[135px] min-w-[135px] max-w-[135px] whitespace-normal border-r border-[#e4ecf9] bg-white text-left leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0"
+                      : "whitespace-nowrap"
                   }`}
                 >
                   {col}
@@ -83,10 +83,10 @@ export default function CashFlow({ rows, standaloneRows }: Props) {
                   {columns.map((col, cIdx) => (
                     <td
                       key={col}
-                      className={`whitespace-nowrap px-3 py-2.5 ${
+                      className={`px-3 py-2.5 ${
                         cIdx === 0
-                          ? `sticky left-0 z-10 text-left font-semibold ${highlight ? "bg-[#f0f4fb] text-[#173462]" : "bg-white text-[#3d5178]"}`
-                          : `tabular-nums ${highlight ? "text-[#173462]" : "text-[#3d5178]"}`
+                          ? `sticky left-0 z-10 w-[135px] min-w-[135px] max-w-[135px] whitespace-normal border-r border-[#e4ecf9] text-left font-semibold leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0 ${highlight ? "bg-[#f0f4fb] text-[#173462]" : "bg-white text-[#3d5178]"}`
+                          : `whitespace-nowrap tabular-nums ${highlight ? "text-[#173462]" : "text-[#3d5178]"}`
                       }`}
                     >
                       {row[col] != null ? String(row[col]) : "—"}

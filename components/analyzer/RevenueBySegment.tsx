@@ -100,18 +100,10 @@ export default function RevenueBySegment({ data }: Props) {
       {!hasData ? (
         <div className="relative overflow-hidden rounded-2xl border border-[#d8e2f5] bg-[#f8fbff] p-8 text-center">
           <div className="mx-auto max-w-md">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#eef3fb] text-xl">
-              🔒
-            </div>
-            <h3 className="mt-3 text-base font-bold text-[#173462]">Unlock insights</h3>
+            <h3 className="text-base font-bold text-[#173462]">Segment revenue data not available</h3>
             <p className="mt-1 text-xs text-[#6074a0]">
-              Segment revenue data will automatically appear when available in your FinEdge plan.
+              Segment breakdown is not reported for this company.
             </p>
-            <div className="mt-4">
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#cddcf6] bg-white px-4 py-2 text-xs font-bold uppercase tracking-wider text-[#4f46e5] shadow-xs">
-                <span>🔒</span> UNLOCK
-              </span>
-            </div>
           </div>
         </div>
       ) : (
@@ -119,7 +111,7 @@ export default function RevenueBySegment({ data }: Props) {
           <table className="w-full min-w-[700px] text-right text-sm">
             <thead>
               <tr className="border-b-2 border-[#d8e2f5]">
-                <th className="sticky left-0 z-10 bg-white whitespace-nowrap px-3 py-3 text-left text-[11px] font-bold uppercase tracking-[0.08em] text-[#6074a0]">
+                <th className="sticky left-0 z-10 w-[145px] min-w-[145px] max-w-[145px] whitespace-normal border-r border-[#e4ecf9] bg-white px-3 py-3 text-left text-[11px] font-bold uppercase tracking-[0.08em] leading-snug text-[#6074a0] sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0">
                   Segment
                 </th>
                 {periods.map((p, idx) => (
@@ -140,7 +132,7 @@ export default function RevenueBySegment({ data }: Props) {
                     key={segName}
                     className="border-b border-[#eef3fb] transition hover:bg-[#f5f8ff]"
                   >
-                    <td className="sticky left-0 z-10 bg-white whitespace-nowrap px-3 py-3 text-left">
+                    <td className="sticky left-0 z-10 w-[145px] min-w-[145px] max-w-[145px] whitespace-normal border-r border-[#e4ecf9] bg-white px-3 py-3 text-left leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0">
                       <p className="font-semibold text-[#173462]">{segName} Segment Revenue</p>
                       <p className="text-[10px] text-[#8599c1]">Rs. cr · Standalone data</p>
                     </td>
@@ -167,7 +159,7 @@ export default function RevenueBySegment({ data }: Props) {
                     key={`${segName}-profit`}
                     className="border-b border-[#eef3fb] transition hover:bg-[#f5f8ff]"
                   >
-                    <td className="sticky left-0 z-10 bg-white whitespace-nowrap px-3 py-3 text-left">
+                    <td className="sticky left-0 z-10 w-[145px] min-w-[145px] max-w-[145px] whitespace-normal border-r border-[#e4ecf9] bg-white px-3 py-3 text-left leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0">
                       <p className="font-semibold text-[#173462]">{segName} Segment EBITDA</p>
                       <p className="text-[10px] text-[#8599c1]">Rs. cr · Standalone data</p>
                     </td>
@@ -189,7 +181,7 @@ export default function RevenueBySegment({ data }: Props) {
 
               {/* Total Segment Revenue Row */}
               <tr className="border-b-2 border-[#d0d9ef] bg-[#f0f4fb] font-extrabold">
-                <td className="sticky left-0 z-10 bg-[#f0f4fb] whitespace-nowrap px-3 py-3 text-left">
+                <td className="sticky left-0 z-10 w-[145px] min-w-[145px] max-w-[145px] whitespace-normal border-r border-[#e4ecf9] bg-[#f0f4fb] px-3 py-3 text-left leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0">
                   <p className="font-extrabold text-[#173462]">Total Segment Revenue</p>
                   <p className="text-[10px] font-normal text-[#8599c1]">Rs. cr · Standalone data</p>
                 </td>
@@ -208,7 +200,7 @@ export default function RevenueBySegment({ data }: Props) {
 
               {/* Segment Profit Before Tax */}
               <tr className="border-b border-[#d0d9ef] bg-[#f0f4fb] font-extrabold">
-                <td className="sticky left-0 z-10 bg-[#f0f4fb] whitespace-nowrap px-3 py-3 text-left">
+                <td className="sticky left-0 z-10 w-[145px] min-w-[145px] max-w-[145px] whitespace-normal border-r border-[#e4ecf9] bg-[#f0f4fb] px-3 py-3 text-left leading-snug sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0">
                   <p className="font-extrabold text-[#173462]">Segment Profit Before Tax</p>
                   <p className="text-[10px] font-normal text-[#8599c1]">Rs. cr · Standalone data</p>
                 </td>
