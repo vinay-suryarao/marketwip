@@ -49,7 +49,7 @@ export default function CorporateActions({ actions }: Props) {
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-[#eef3fb] px-6 py-5">
+            <div className="flex shrink-0 items-center justify-between border-b border-[#eef3fb] px-6 py-5">
               <h2 className="text-xl font-extrabold text-[#173462] sm:text-2xl">Corporate actions</h2>
               <button
                 type="button"
@@ -63,7 +63,7 @@ export default function CorporateActions({ actions }: Props) {
             </div>
 
             {/* Tabs */}
-            <div className="flex gap-1 border-b border-[#eef3fb] px-6 pt-3 overflow-x-auto">
+            <div className="flex shrink-0 flex-wrap gap-x-1 gap-y-1 border-b border-[#eef3fb] px-6 pt-3">
               {TABS.map((tab) => (
                 <button
                   key={tab}
@@ -81,7 +81,7 @@ export default function CorporateActions({ actions }: Props) {
             </div>
 
             {/* Content */}
-            <div className="overflow-y-auto p-6">
+            <div className="min-h-0 flex-1 overflow-y-auto p-6">
               {validActions.length > 0 ? (
                 <>
                   {/* Column Headers */}

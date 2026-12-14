@@ -1,6 +1,11 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { Fragment, useState, useMemo } from "react";
+
+type DetailHolder = {
+  name: string;
+  values: Record<string, string>;
+};
 
 type Props = {
   shareholding?: any;
@@ -17,23 +22,32 @@ const STANDARD_CATEGORIES = [
 
 export default function ShareholdingPattern({ shareholding }: Props) {
   const [viewMode, setViewMode] = useState<"Quarterly" | "Yearly">("Quarterly");
+  const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({});
+
+  const toggleCategory = (label: string) => {
+    setExpandedCats((prev) => ({ ...prev, [label]: !prev[label] }));
+  };
 
   // Parse any shareholding format (IndianAPI nested array or FinEdge flat/ratios array)
-  const { periods, categoryRows } = useMemo(() => {
+  const { periods, categoryRows, detailsMap } = useMemo(() => {
     if (!shareholding) {
-      return { periods: [], categoryRows: [] };
+      return { periods: [], categoryRows: [], detailsMap: {} as Record<string, DetailHolder[]> };
     }
 
     // Handle object wrapper ({ quarterly, yearly } or { data, ... })
     let rawList: any[] = [];
+    let activeDetails: Record<string, DetailHolder[]> = {};
     if (Array.isArray(shareholding)) {
       rawList = shareholding;
     } else if (typeof shareholding === "object") {
       if (Array.isArray(shareholding.quarterly) || Array.isArray(shareholding.yearly)) {
+        const useYearly = viewMode === "Yearly" && shareholding.yearly?.length;
         rawList =
-          viewMode === "Yearly"
-            ? (shareholding.yearly?.length ? shareholding.yearly : shareholding.quarterly) || []
+          useYearly
+            ? shareholding.yearly || []
             : (shareholding.quarterly?.length ? shareholding.quarterly : shareholding.yearly) || [];
+        activeDetails =
+          (useYearly ? shareholding.yearlyDetails : shareholding.quarterlyDetails || shareholding.yearlyDetails) || {};
       } else {
         rawList = shareholding.data ?? shareholding.shareholdings ?? shareholding.summary ?? shareholding.pattern ?? shareholding.categories ?? [];
         if (!Array.isArray(rawList)) rawList = [];
@@ -41,7 +55,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
     }
 
     if (rawList.length === 0) {
-      return { periods: [], categoryRows: [] };
+      return { periods: [], categoryRows: [], detailsMap: {} as Record<string, DetailHolder[]> };
     }
 
     // Format 1: Category-grouped format (e.g. [{ categoryName: "Promoter", categories: [{ holdingDate, percentage }] }])
@@ -69,7 +83,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
       }
 
       const allPeriods = Array.from(periodSet);
-      return { periods: allPeriods, categoryRows: rows };
+      return { periods: allPeriods, categoryRows: rows, detailsMap: activeDetails };
     }
 
     // Format 2: Period-based array (e.g. [{ period: "Sep 2026", promoters: 50.44, fiis: 16.67, diis: 21.62, ... }])
@@ -111,7 +125,7 @@ export default function ShareholdingPattern({ shareholding }: Props) {
       values: rowsMap[c.label] || {},
     })).filter((r) => Object.keys(r.values).length > 0);
 
-    return { periods: periodList, categoryRows: builtRows.length > 0 ? builtRows : [] };
+    return { periods: periodList, categoryRows: builtRows.length > 0 ? builtRows : [], detailsMap: activeDetails };
   }, [shareholding, viewMode]);
 
   // Always show the section — show empty state if no data (free plan)
@@ -169,11 +183,11 @@ export default function ShareholdingPattern({ shareholding }: Props) {
             <table className="w-full min-w-[700px] text-right text-sm">
               <thead>
                 <tr className="border-b border-[#eef3fb]">
-                  <th className="sticky left-0 z-10 bg-white py-3 text-left text-xs font-bold text-[#8599c1]"></th>
+                  <th className="sticky left-0 z-10 w-[135px] min-w-[135px] max-w-[135px] border-r border-[#e4ecf9] bg-white py-3 pr-2 text-left text-xs font-bold text-[#8599c1] sm:w-auto sm:min-w-0 sm:max-w-none sm:border-r-0 sm:pr-4"></th>
                   {periods.map((p) => (
                     <th
                       key={p}
-                      className="whitespace-nowrap px-3 py-3 text-xs font-semibold text-[#8599c1]"
+                      className="whitespace-nowrap px-2.5 py-3 text-[11px] font-semibold text-[#8599c1] sm:px-3 sm:text-xs"
                     >
                       {p}
                     </th>
@@ -183,29 +197,73 @@ export default function ShareholdingPattern({ shareholding }: Props) {
               <tbody>
                 {categoryRows.map((row, idx) => {
                   const isShareholders = row.label.toLowerCase().includes("shareholder");
+                  const holderDetails = detailsMap[row.label] || [];
+                  const hasChildren = holderDetails.length > 0;
+                  const isOpen = hasChildren && !!expandedCats[row.label];
 
                   return (
-                    <tr
-                      key={idx}
-                      className="border-b border-[#f1f5f9] transition hover:bg-[#f8fafc]"
-                    >
-                      <td className="sticky left-0 z-10 bg-white whitespace-nowrap py-3.5 pr-4 text-left font-medium text-[#334155]">
-                        <span>{row.label}</span>
-                      </td>
-                      {periods.map((p) => {
-                        const val = row.values[p];
-                        return (
-                          <td
-                            key={p}
-                            className={`whitespace-nowrap px-3 py-3.5 tabular-nums ${
-                              isShareholders ? "text-[#475569] font-medium" : "text-[#1e293b] font-semibold"
-                            }`}
+                    <Fragment key={`${row.label}-${idx}`}>
+                      <tr className="border-b border-[#f1f5f9] transition hover:bg-[#f8fafc]">
+                        <td className="sticky left-0 z-10 w-[135px] min-w-[135px] max-w-[135px] whitespace-normal border-r border-[#e4ecf9] bg-white py-3 pr-2 text-left text-xs font-medium leading-snug text-[#334155] sm:w-auto sm:min-w-0 sm:max-w-none sm:whitespace-nowrap sm:border-r-0 sm:py-3.5 sm:pr-4 sm:text-sm">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleCategory(row.label)}
+                              aria-expanded={isOpen}
+                              className="group inline-flex cursor-pointer items-center gap-1 text-left transition hover:text-[#4f46e5] sm:gap-1.5"
+                            >
+                              <span className={isOpen ? "text-[#4f46e5]" : ""}>{row.label}</span>
+                              <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-xs font-bold text-[#4f46e5] group-hover:bg-[#eef3fb]">
+                                {isOpen ? "−" : "+"}
+                              </span>
+                            </button>
+                          ) : (
+                            <span>{row.label}</span>
+                          )}
+                        </td>
+                        {periods.map((p) => {
+                          const val = row.values[p];
+                          return (
+                            <td
+                              key={p}
+                              className={`whitespace-nowrap px-2.5 py-3 text-xs tabular-nums sm:px-3 sm:py-3.5 sm:text-sm ${
+                                isShareholders ? "text-[#475569] font-medium" : "text-[#1e293b] font-semibold"
+                              }`}
+                            >
+                              {val != null ? String(val) : "—"}
+                            </td>
+                          );
+                        })}
+                      </tr>
+
+                      {isOpen &&
+                        holderDetails.map((holder, hIdx) => (
+                          <tr
+                            key={`${row.label}-holder-${hIdx}`}
+                            className="border-b border-[#f1f5fc] bg-[#fafcff] transition hover:bg-[#f3f7ff]"
                           >
-                            {val != null ? String(val) : "—"}
-                          </td>
-                        );
-                      })}
-                    </tr>
+                            <td
+                              title={holder.name}
+                              className="sticky left-0 z-10 w-[135px] min-w-[135px] max-w-[135px] whitespace-normal border-r border-[#e4ecf9] bg-[#fafcff] py-2 pl-3 pr-2 text-left text-[11px] leading-tight font-normal text-[#4d6188] sm:w-auto sm:min-w-0 sm:max-w-[320px] sm:whitespace-nowrap sm:border-r-0 sm:pl-5 sm:pr-4 sm:text-[13px]"
+                            >
+                              <span className="line-clamp-2 sm:line-clamp-none sm:block sm:truncate">
+                                {holder.name}
+                              </span>
+                            </td>
+                            {periods.map((p) => {
+                              const v = holder.values[p];
+                              return (
+                                <td
+                                  key={p}
+                                  className="whitespace-nowrap px-2.5 py-2 text-xs tabular-nums font-normal text-[#4d6188] sm:px-3 sm:text-[13px]"
+                                >
+                                  {v ? v : ""}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                    </Fragment>
                   );
                 })}
               </tbody>

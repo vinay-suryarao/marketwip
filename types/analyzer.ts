@@ -59,8 +59,8 @@ export type CompanyData = {
 
 /* ─── Quarterly / Annual financial rows ─── */
 
-export type QuarterlyRow = Record<string, string | number | null>;
-export type FinancialRow = Record<string, string | number | null>;
+export type QuarterlyRow = Record<string, any>;
+export type FinancialRow = Record<string, any>;
 
 /* ─── Shareholding ─── */
 

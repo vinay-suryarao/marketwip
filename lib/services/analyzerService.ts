@@ -255,9 +255,28 @@ function formatCrValue(crValue: number | null | undefined): string {
 
 /* ─── Table Builders ─── */
 
-const PL_METRIC_KEYS = [
+type SubMetricConfig = {
+  key: string;
+  label: string;
+  isTwoDecimalPct?: boolean;
+  optional?: boolean;
+};
+
+type MetricKeyConfig = {
+  key: string;
+  label: string;
+  subMetrics?: SubMetricConfig[];
+};
+
+const EXPENSE_SUB_METRICS: SubMetricConfig[] = [
+  { key: "materialCostPct", label: "Material Cost %", isTwoDecimalPct: true, optional: true },
+  { key: "employeeCostPct", label: "Employee Cost %", isTwoDecimalPct: true, optional: true },
+  { key: "otherExpensesPct", label: "Other Expenses %", isTwoDecimalPct: true, optional: true },
+];
+
+const PL_METRIC_KEYS: MetricKeyConfig[] = [
   { key: "operatingRevenue", label: "Sales" },
-  { key: "operatingExpenses", label: "Expenses" },
+  { key: "operatingExpenses", label: "Expenses", subMetrics: EXPENSE_SUB_METRICS },
   { key: "operatingProfit", label: "Operating Profit" },
   { key: "opm", label: "OPM %" },
   { key: "otherIncome", label: "Other Income" },
@@ -272,10 +291,10 @@ const PL_METRIC_KEYS = [
 
 const QUARTERLY_METRIC_KEYS = PL_METRIC_KEYS.slice(0, 11);
 
-const BANK_PL_METRIC_KEYS = [
+const BANK_PL_METRIC_KEYS: MetricKeyConfig[] = [
   { key: "operatingRevenue", label: "Revenue" },
   { key: "interest", label: "Interest" },
-  { key: "operatingExpenses", label: "Expenses" },
+  { key: "operatingExpenses", label: "Expenses", subMetrics: EXPENSE_SUB_METRICS },
   { key: "operatingProfit", label: "Financing Profit" },
   { key: "opm", label: "Financing Margin %" },
   { key: "otherIncome", label: "Other Income" },
@@ -287,7 +306,7 @@ const BANK_PL_METRIC_KEYS = [
   { key: "dividendPayout", label: "Dividend Payout %" },
 ];
 
-const BANK_QUARTERLY_METRIC_KEYS = [
+const BANK_QUARTERLY_METRIC_KEYS: MetricKeyConfig[] = [
   ...BANK_PL_METRIC_KEYS.slice(0, 11),
   { key: "percentageOfGrossNpa", label: "Gross NPA %" },
   { key: "percentageOfNpa", label: "Net NPA %" },
@@ -300,16 +319,41 @@ function isBankDataset(rows?: any[] | null): boolean {
   );
 }
 
-const BS_METRIC_KEYS = [
+const BS_METRIC_KEYS: MetricKeyConfig[] = [
   { key: "equityCapital", label: "Equity Capital" },
   { key: "reserves", label: "Reserves" },
   { key: "borrowings", label: "Borrowings" },
-  { key: "otherLiabilities", label: "Other Liabilities" },
+  {
+    key: "otherLiabilities",
+    label: "Other Liabilities",
+    subMetrics: [
+      { key: "nonControllingInt", label: "Non controlling int" },
+      { key: "tradePayables", label: "Trade Payables" },
+      { key: "otherLiabilityItems", label: "Other liability items" },
+    ],
+  },
   { key: "totalLiabilitiesScreener", label: "Total Liabilities" },
-  { key: "fixedAssets", label: "Fixed Assets" },
+  {
+    key: "fixedAssets",
+    label: "Fixed Assets",
+    subMetrics: [
+      { key: "ppeAssets", label: "Property, Plant & Equipment", optional: true },
+      { key: "intangibleAssetsVal", label: "Intangible Assets", optional: true },
+      { key: "goodwillVal", label: "Goodwill", optional: true },
+      { key: "otherFixedAssets", label: "Other fixed assets" },
+    ],
+  },
   { key: "cwip", label: "CWIP" },
   { key: "investments", label: "Investments" },
-  { key: "otherAssets", label: "Other Assets" },
+  {
+    key: "otherAssets",
+    label: "Other Assets",
+    subMetrics: [
+      { key: "cashEquivalents", label: "Cash Equivalents" },
+      { key: "loansAndAdvances", label: "Loans n Advances" },
+      { key: "otherAssetItems", label: "Other asset items" },
+    ],
+  },
   { key: "totalAssets", label: "Total Assets" },
 ];
 
@@ -326,10 +370,45 @@ const CF_METRIC_KEYS = [
   { key: "equityProceeds", label: "Equity Proceeds" },
 ];
 
+function formatMetricCellValue(
+  key: string,
+  label: string,
+  rawValue: any,
+  isTwoDecimalPct = false,
+): string | number | null {
+  if (rawValue == null) return "—";
+  if (typeof rawValue !== "number") return rawValue;
+
+  if (isTwoDecimalPct || key === "percentageOfGrossNpa" || key === "percentageOfNpa") {
+    if ((key === "percentageOfGrossNpa" || key === "percentageOfNpa") && rawValue === 0) return "—";
+    return `${(rawValue * 100).toFixed(2)}%`;
+  }
+  if (
+    key === "tax" ||
+    key === "opm" ||
+    key === "dividendPayout" ||
+    key === "retentionRatio" ||
+    key === "cashFlowMargin" ||
+    label.includes("OPM") ||
+    label.includes("Financing Margin") ||
+    label.includes("Tax %") ||
+    label.includes("Payout")
+  ) {
+    return `${Math.round(rawValue * 100)}%`;
+  }
+  if (key === "epsInRs" || key === "fcfPerShare") {
+    return rawValue.toFixed(2);
+  }
+  // All other numeric metrics in P&L, Quarterly, BS, CF are in raw Rupees -> always convert to Crores
+  const crVal = rawValue / 10000000;
+  const rounded = Math.round(crVal);
+  return (Object.is(rounded, -0) ? 0 : rounded).toLocaleString("en-IN");
+}
+
 function buildFinancialTable(
   ratios: any[],
-  metricKeys: { key: string; label: string }[],
-): Record<string, string | number | null>[] | undefined {
+  metricKeys: MetricKeyConfig[],
+): Record<string, any>[] | undefined {
   if (!ratios || ratios.length === 0) return undefined;
 
   const sorted = [...ratios].sort((a, b) => {
@@ -339,41 +418,31 @@ function buildFinancialTable(
     return (b.year || 0) - (a.year || 0);
   });
 
-  const rows: Record<string, string | number | null>[] = [];
+  const rows: Record<string, any>[] = [];
 
-  for (const { key, label } of metricKeys) {
-    const row: Record<string, string | number | null> = { Metric: label };
+  for (const { key, label, subMetrics } of metricKeys) {
+    const row: Record<string, any> = { Metric: label };
 
     for (const period of sorted) {
       const colName = period.header || `${period.year}`;
-      const rawValue = period[key];
-      if (rawValue == null) {
-        row[colName] = "—";
-      } else if (typeof rawValue === "number") {
-        if (key === "percentageOfGrossNpa" || key === "percentageOfNpa") {
-          row[colName] = rawValue === 0 ? "—" : `${(rawValue * 100).toFixed(2)}%`;
-        } else if (
-          key === "tax" ||
-          key === "opm" ||
-          key === "dividendPayout" ||
-          key === "retentionRatio" ||
-          key === "cashFlowMargin" ||
-          label.includes("OPM") ||
-          label.includes("Financing Margin") ||
-          label.includes("Tax %") ||
-          label.includes("Payout")
-        ) {
-          row[colName] = `${Math.round(rawValue * 100)}%`;
-        } else if (key === "epsInRs" || key === "fcfPerShare") {
-          row[colName] = rawValue.toFixed(2);
-        } else {
-          // All other numeric metrics in P&L, Quarterly, BS, CF are in raw Rupees -> always convert to Crores
-          const crVal = rawValue / 10000000;
-          const rounded = Math.round(crVal);
-          row[colName] = (Object.is(rounded, -0) ? 0 : rounded).toLocaleString("en-IN");
+      row[colName] = formatMetricCellValue(key, label, period[key]);
+    }
+
+    if (subMetrics && subMetrics.length > 0) {
+      const builtSubRows: Record<string, string | number | null>[] = [];
+      for (const sub of subMetrics) {
+        if (sub.optional && !sorted.some((p) => p[sub.key] != null)) {
+          continue;
         }
-      } else {
-        row[colName] = rawValue;
+        const subRow: Record<string, string | number | null> = { Metric: sub.label };
+        for (const period of sorted) {
+          const colName = period.header || `${period.year}`;
+          subRow[colName] = formatMetricCellValue(sub.key, sub.label, period[sub.key], sub.isTwoDecimalPct);
+        }
+        builtSubRows.push(subRow);
+      }
+      if (builtSubRows.length > 0) {
+        row._subRows = builtSubRows;
       }
     }
 
@@ -430,6 +499,15 @@ function mapQuarterlyFinancialRecord(r: any, cfDeprByHeader?: Map<string, number
           ? r.profitLossBeforeTax + (r.profitLossOfMinorityInterest || 0)
           : null;
     const taxRate = pbt && pbt !== 0 && taxExp != null ? taxExp / pbt : null;
+    const employeeCostAmt = r.employeesCost ?? null;
+    const otherExpensesAmt =
+      employeeCostAmt != null
+        ? Math.max(0, opExp - employeeCostAmt)
+        : r.otherOperatingExpenses != null
+          ? r.otherOperatingExpenses + (r.provisionsForLoanLoss || 0) - depr
+          : null;
+    const employeeCostPct = sales && employeeCostAmt != null ? employeeCostAmt / sales : null;
+    const otherExpensesPct = sales && otherExpensesAmt != null ? otherExpensesAmt / sales : null;
 
     return {
       ...r,
@@ -447,6 +525,10 @@ function mapQuarterlyFinancialRecord(r: any, cfDeprByHeader?: Map<string, number
       tax: taxRate,
       netProfit,
       epsInRs: r.eps ?? null,
+      employeeCostAmt,
+      otherExpensesAmt,
+      employeeCostPct,
+      otherExpensesPct,
     };
   }
 
@@ -496,6 +578,18 @@ function mapQuarterlyFinancialRecord(r: any, cfDeprByHeader?: Map<string, number
   const pbt = r.profitBeforeTax ?? null;
   const taxRate = pbt && pbt !== 0 && r.taxExpense != null ? r.taxExpense / pbt : null;
 
+  const materialCostAmt =
+    r.costofGoodsSold ??
+    (r.costOfMaterialsConsumed != null || r.purchasesOfStockInTrade != null || r.changesInInventories != null
+      ? (r.costOfMaterialsConsumed || 0) + (r.purchasesOfStockInTrade || 0) + (r.changesInInventories || 0)
+      : null);
+  const employeeCostAmt = r.employeeBenefitExpense ?? r.employeesCost ?? null;
+  const otherExpensesAmt =
+    r.otherExpenses ?? (opExp != null ? Math.max(0, opExp - (materialCostAmt || 0) - (employeeCostAmt || 0)) : null);
+  const materialCostPct = sales && materialCostAmt != null ? materialCostAmt / sales : null;
+  const employeeCostPct = sales && employeeCostAmt != null ? employeeCostAmt / sales : null;
+  const otherExpensesPct = sales && otherExpensesAmt != null ? otherExpensesAmt / sales : null;
+
   return {
     ...r,
     header,
@@ -510,6 +604,12 @@ function mapQuarterlyFinancialRecord(r: any, cfDeprByHeader?: Map<string, number
     tax: taxRate,
     netProfit: r.profitLossForPeriod ?? null,
     epsInRs: r.eps ?? null,
+    materialCostAmt,
+    employeeCostAmt,
+    otherExpensesAmt,
+    materialCostPct,
+    employeeCostPct,
+    otherExpensesPct,
   };
 }
 
@@ -544,6 +644,9 @@ function buildTtmFromQuarters(finQuarterly?: any[] | null, cfDeprByHeader?: Map<
   const tax = profitBeforeTax && profitBeforeTax !== 0 ? taxExp / profitBeforeTax : null;
   const netProfit = sumField("netProfit");
   const epsInRs = sumField("epsInRs");
+  const materialCostAmt = sumField("materialCostAmt");
+  const employeeCostAmt = sumField("employeeCostAmt");
+  const otherExpensesAmt = sumField("otherExpensesAmt");
 
   return {
     operatingRevenue,
@@ -559,6 +662,9 @@ function buildTtmFromQuarters(finQuarterly?: any[] | null, cfDeprByHeader?: Map<
     epsInRs,
     ebit: profitBeforeTax != null ? profitBeforeTax + (interest || 0) : null,
     ebitda: operatingProfit != null ? operatingProfit + (otherIncome || 0) : null,
+    materialCostPct: operatingRevenue && materialCostAmt != null ? materialCostAmt / operatingRevenue : null,
+    employeeCostPct: operatingRevenue && employeeCostAmt != null ? employeeCostAmt / operatingRevenue : null,
+    otherExpensesPct: operatingRevenue && otherExpensesAmt != null ? otherExpensesAmt / operatingRevenue : null,
   };
 }
 
@@ -637,6 +743,9 @@ function enrichAnnualPlRatios(
     if (r.ebit != null && r.tax != null) enriched.netProfit = r.ebit * (1 - r.tax);
     const shares = r.sharesOutstanding || r.dilutedSharesOutstanding;
     if (enriched.netProfit != null && shares) enriched.epsInRs = enriched.netProfit / shares;
+    if (r.costOfGoodsSold != null && r.operatingRevenue) {
+      enriched.materialCostPct = r.costOfGoodsSold / r.operatingRevenue;
+    }
     return enriched;
   });
 }
@@ -658,7 +767,21 @@ function mapBsRecord(r: any, f: any): any {
     enriched.otherLiabilities =
       f.otherLiabilitiesAndProvisions ??
       (totalLiab != null ? Math.max(0, totalLiab - eqCap - res - borrow) : null);
+    enriched.nonControllingInt = f.nonControllingInterest ?? null;
+    enriched.tradePayables =
+      f.tradePayablesCurrent != null || f.tradePayablesNoncurrent != null
+        ? (f.tradePayablesCurrent || 0) + (f.tradePayablesNoncurrent || 0)
+        : null;
+    enriched.otherLiabilityItems =
+      enriched.otherLiabilities != null
+        ? Math.max(0, enriched.otherLiabilities - (enriched.nonControllingInt || 0) - (enriched.tradePayables || 0))
+        : null;
+
     enriched.fixedAssets = f.fixedAssets ?? null;
+    const bankGw = f.goodwillOnConsolidation || 0;
+    enriched.goodwillVal = bankGw > 0 ? bankGw : null;
+    enriched.otherFixedAssets = enriched.fixedAssets != null ? Math.max(0, enriched.fixedAssets - bankGw) : null;
+
     enriched.cwip = null;
     enriched.investments = f.investments ?? null;
     enriched.totalAssets = f.assets ?? r?.totalAssets;
@@ -666,6 +789,12 @@ function mapBsRecord(r: any, f: any): any {
       enriched.totalAssets != null
         ? Math.max(0, enriched.totalAssets - (enriched.fixedAssets || 0) - (enriched.investments || 0))
         : null;
+    enriched.cashEquivalents = f.cashAndBalancesWithRBI ?? null;
+    enriched.loansAndAdvances = f.advances ?? null;
+    enriched.otherAssetItems =
+      enriched.otherAssets != null
+        ? Math.max(0, enriched.otherAssets - (enriched.cashEquivalents || 0) - (enriched.loansAndAdvances || 0))
+        : (f.otherAssets ?? null);
     return enriched;
   }
 
@@ -682,7 +811,11 @@ function mapBsRecord(r: any, f: any): any {
     enriched.totalLiabilitiesScreener = totalLiab;
     enriched.otherLiabilities =
       totalLiab != null ? Math.max(0, totalLiab - eqCap - res - borrow) : null;
+    enriched.nonControllingInt = f.nonControllingInterest ?? null;
+    enriched.tradePayables = null;
+    enriched.otherLiabilityItems = enriched.otherLiabilities;
     enriched.fixedAssets = f.fixedAssets ?? null;
+    enriched.otherFixedAssets = enriched.fixedAssets;
     enriched.cwip = null;
     enriched.investments =
       (f.investmentsShareholders || 0) +
@@ -692,6 +825,12 @@ function mapBsRecord(r: any, f: any): any {
     enriched.otherAssets =
       enriched.totalAssets != null
         ? Math.max(0, enriched.totalAssets - (enriched.fixedAssets || 0) - (enriched.investments || 0))
+        : null;
+    enriched.cashEquivalents = f.cashAndBankBalances ?? f.cashAndCashEquivalents ?? null;
+    enriched.loansAndAdvances = f.advancesAndOtherAssets ?? f.loans ?? null;
+    enriched.otherAssetItems =
+      enriched.otherAssets != null
+        ? Math.max(0, enriched.otherAssets - (enriched.cashEquivalents || 0) - (enriched.loansAndAdvances || 0))
         : null;
     return enriched;
   }
@@ -718,6 +857,16 @@ function mapBsRecord(r: any, f: any): any {
     const otherLiab = totalLiab - (eqCap + res + borrow);
     enriched.otherLiabilities = otherLiab >= 0 ? otherLiab : (r?.totalPayables ?? null);
   }
+  enriched.nonControllingInt = f?.nonControllingInterest ?? null;
+  enriched.tradePayables = f
+    ? (f.tradePayablesCurrent || 0) + (f.tradePayablesNoncurrent || 0)
+    : (r?.totalPayables ?? null);
+  if (enriched.otherLiabilities != null) {
+    enriched.otherLiabilityItems = Math.max(
+      0,
+      enriched.otherLiabilities - (enriched.nonControllingInt || 0) - (enriched.tradePayables || 0),
+    );
+  }
 
   const detailedFixedAssets = f
     ? f.fixedAssets > 0
@@ -730,6 +879,17 @@ function mapBsRecord(r: any, f: any): any {
 
   // Never fall back to tangibleBookValue (which is Net Worth, not Fixed Assets)
   enriched.fixedAssets = detailedFixedAssets && detailedFixedAssets > 0 ? detailedFixedAssets : (r?.fixedAssets ?? null);
+  const ppe = f?.propertyPlantAndEquipment ?? null;
+  const intang = f?.otherIntangibleAssets ?? r?.intangibleAssets ?? null;
+  const gw = f ? (f.goodwill || 0) + (f.goodwillOnConsolidation || 0) : (r?.goodwill ?? 0);
+  enriched.ppeAssets = ppe;
+  enriched.intangibleAssetsVal = intang;
+  enriched.goodwillVal = gw > 0 ? gw : null;
+  enriched.otherFixedAssets =
+    enriched.fixedAssets != null
+      ? Math.max(0, enriched.fixedAssets - (ppe || 0) - (intang || 0) - (gw || 0))
+      : null;
+
   enriched.cwip = f ? (f.capitalWorkInProgress ?? null) : (r?.cwip ?? r?.capitalWorkInProgress ?? null);
 
   const detailedInvestments = f
@@ -743,6 +903,18 @@ function mapBsRecord(r: any, f: any): any {
     const knownDeductions = (enriched.fixedAssets || 0) + (enriched.cwip || 0) + (enriched.investments || 0);
     const otherAssets = totalAssets - knownDeductions;
     enriched.otherAssets = otherAssets >= 0 ? otherAssets : (r?.totalCash || 0) + (r?.totalReceivables || 0);
+  }
+  enriched.cashEquivalents = f
+    ? (f.cashAndCashEquivalents || 0) + (f.otherBankBalances || 0)
+    : (r?.totalCash ?? null);
+  enriched.loansAndAdvances = f
+    ? (f.loansCurrent || 0) + (f.loansNoncurrent || 0)
+    : (r?.loans ?? null);
+  if (enriched.otherAssets != null) {
+    enriched.otherAssetItems = Math.max(
+      0,
+      enriched.otherAssets - (enriched.cashEquivalents || 0) - (enriched.loansAndAdvances || 0),
+    );
   }
 
   return enriched;
@@ -796,11 +968,73 @@ function enrichCfRatios(basicCfRatios?: any[] | null, finCfAnnual?: any[] | null
 
 /* ─── Shareholding transformer ─── */
 
-function transformShareholdingPattern(patternData: any, summaryData: any): any[] {
+type ShareholdingDetailRow = {
+  name: string;
+  values: Record<string, string>;
+};
+
+function extractCategoryShareholders(
+  sourceRows: any[],
+  recentColumns: string[],
+): ShareholdingDetailRow[] {
+  const byName = new Map<string, Record<string, number>>();
+
+  for (const row of sourceRows) {
+    const shareholders = Array.isArray(row?.shareholders) ? row.shareholders : [];
+    for (const sh of shareholders) {
+      const name = String(sh?.name || "").trim();
+      if (!name || !sh?.data) continue;
+      const existing = byName.get(name) || {};
+      for (const col of recentColumns) {
+        const val = sh.data[col];
+        if (typeof val === "number") {
+          existing[col] = (existing[col] || 0) + val;
+        }
+      }
+      byName.set(name, existing);
+    }
+  }
+
+  const latestCol = recentColumns[recentColumns.length - 1];
+  const entries: { name: string; raw: Record<string, number>; sortVal: number }[] = [];
+
+  for (const [name, raw] of byName.entries()) {
+    const hasPositive = recentColumns.some((col) => (raw[col] || 0) > 0);
+    if (!hasPositive) continue;
+
+    let sortVal = raw[latestCol] || 0;
+    if (sortVal === 0) {
+      for (let i = recentColumns.length - 1; i >= 0; i--) {
+        if ((raw[recentColumns[i]] || 0) > 0) {
+          sortVal = raw[recentColumns[i]] * 0.001;
+          break;
+        }
+      }
+    }
+    entries.push({ name, raw, sortVal });
+  }
+
+  entries.sort((a, b) => b.sortVal - a.sortVal);
+
+  return entries.map(({ name, raw }) => ({
+    name,
+    values: Object.fromEntries(
+      recentColumns.map((col) => {
+        const v = raw[col];
+        return [col, typeof v === "number" && v > 0 ? v.toFixed(2) : ""];
+      }),
+    ),
+  }));
+}
+
+function transformShareholdingPattern(
+  patternData: any,
+  summaryData: any,
+): { rows: any[]; details: Record<string, ShareholdingDetailRow[]> } {
   const columns: string[] = patternData?.columns;
   const rows: any[] = patternData?.rows;
   if (!Array.isArray(columns) || columns.length === 0 || !Array.isArray(rows) || rows.length === 0) {
-    return [];
+    return { rows: [], details: {} };
   }
 
   const recentColumns = columns.slice(-12);
@@ -810,7 +1044,19 @@ function transformShareholdingPattern(patternData: any, summaryData: any): any[]
     if (item?.header) summaryByHeader.set(item.header, item);
   }
 
-  return recentColumns.map((col) => {
+  const fiiSourceRows: any[] = [];
+  const diiSourceRows: any[] = [];
+  for (const r of rows) {
+    const cat = String(r?.catagory || r?.category || "").toLowerCase();
+    const name = String(r?.name || "").toLowerCase();
+    if (cat.includes("institutionsforeign") || (name.includes("foreign") && !name.includes("promoter"))) {
+      fiiSourceRows.push(r);
+    } else if (cat.includes("institutionsdomestic") || name.includes("domestic")) {
+      diiSourceRows.push(r);
+    }
+  }
+
+  const periodRows = recentColumns.map((col) => {
     let promoters: number | null = null;
     let fiis: number | null = null;
     let diis: number | null = null;
@@ -825,7 +1071,9 @@ function transformShareholdingPattern(patternData: any, summaryData: any): any[]
       const name = String(r.name || "").toLowerCase();
 
       if (
-        (cat === "indian" || cat === "foreign" || (name.includes("promoter") && !name.includes("non-promoter") && !name.includes("non promoter")))
+        cat === "indian" ||
+        cat === "foreign" ||
+        (name.includes("promoter") && !name.includes("non-promoter") && !name.includes("non promoter"))
       ) {
         promoters = (promoters ?? 0) + val;
       } else if (cat.includes("institutionsforeign") || name.includes("foreign")) {
@@ -852,6 +1100,14 @@ function transformShareholdingPattern(patternData: any, summaryData: any): any[]
       ...(shareholders != null ? { shareholders } : {}),
     };
   });
+
+  const fiiDetails = extractCategoryShareholders(fiiSourceRows, recentColumns);
+  const diiDetails = extractCategoryShareholders(diiSourceRows, recentColumns);
+  const details: Record<string, ShareholdingDetailRow[]> = {};
+  if (fiiDetails.length > 0) details["FIIs"] = fiiDetails;
+  if (diiDetails.length > 0) details["DIIs"] = diiDetails;
+
+  return { rows: periodRows, details };
 }
 
 /* ─── Documents transformer ─── */
@@ -1227,10 +1483,12 @@ export async function fetchStockData(name: string): Promise<CompanyData> {
   // ─── Shareholding Pattern ───
   const shQuarterly = transformShareholdingPattern(shPatternQ, shSummaryQ);
   const shYearly = transformShareholdingPattern(shPatternA, null);
-  if (shQuarterly.length > 0 || shYearly.length > 0) {
+  if (shQuarterly.rows.length > 0 || shYearly.rows.length > 0) {
     data.shareholding = {
-      quarterly: shQuarterly,
-      yearly: shYearly.length > 0 ? shYearly : shQuarterly,
+      quarterly: shQuarterly.rows,
+      yearly: shYearly.rows.length > 0 ? shYearly.rows : shQuarterly.rows,
+      quarterlyDetails: shQuarterly.details,
+      yearlyDetails: shYearly.rows.length > 0 ? shYearly.details : shQuarterly.details,
     };
   }
 
