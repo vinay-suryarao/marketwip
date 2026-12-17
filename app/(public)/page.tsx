@@ -1,7 +1,7 @@
 import Link from "next/link";
 import FIIDIIActivityDisplay from "@/components/shared/FIIDIIActivityDisplay";
 import EconomicCalendarWidget from "@/components/shared/EconomicCalendarWidget";
-import AnalyzerSearch from "@/components/shared/AnalyzerSearch";
+import HomeHeroSearch from "@/components/shared/HomeHeroSearch";
 import { NEWS_CATEGORIES } from "@/constants/newsCategories";
 
 const categoryCardMeta: Record<
@@ -117,72 +117,112 @@ function CategoryIcon({ type }: { type: "doc" | "briefcase" | "trend" | "factory
 export default function HomePage() {
   return (
     <main className="mx-auto flex w-full max-w-300 flex-1 flex-col gap-8 overflow-hidden px-4 py-8 sm:px-6 md:px-8 md:py-10">
-      <section className="relative overflow-hidden rounded-3xl border border-[#d8e2f5] bg-linear-to-b from-[#ffffff] to-[#f3f8ff] px-5 py-8 shadow-[0_16px_34px_rgba(24,58,120,0.12)] sm:px-9 sm:py-10">
-        <div className="pointer-events-none absolute -left-20 -top-20 h-56 w-56 rounded-full bg-[#9bc2ff]/25 blur-[90px]" />
-        <div className="pointer-events-none absolute -bottom-24 -right-20 h-64 w-64 rounded-full bg-[#9de2ff]/24 blur-[100px]" />
-
-        <div className="relative z-10 mx-auto mb-5 flex w-fit items-center gap-2 rounded-full border border-[#cddcf6] bg-[#ffffff]/85 px-4 py-2 text-xs font-bold tracking-[0.12em] text-[#305ea3] sm:text-sm">
-          LIVE MARKET COVERAGE
+      <section className="relative rounded-3xl border border-[#d8e2f5] bg-white px-5 py-8 shadow-[0_16px_34px_rgba(24,58,120,0.1)] sm:px-10 sm:py-11">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl">
+          <div className="absolute -left-20 -top-20 h-56 w-56 rounded-full bg-[#9bc2ff]/20 blur-[90px]" />
+          <div className="absolute -bottom-24 -right-20 h-64 w-64 rounded-full bg-[#9de2ff]/20 blur-[100px]" />
         </div>
 
-        <h1 className="mx-auto max-w-4xl text-center font-display text-4xl font-extrabold leading-tight text-[#132746] sm:text-6xl sm:leading-[1.1]">
-          Latest Indian stock market news and updates
-        </h1>
-        <p className="mx-auto mt-4 max-w-3xl text-center text-sm font-medium leading-relaxed text-[#6074a0] sm:text-base">
-          Track work orders, acquisitions, capacity expansions, MoUs, financial results, and economic events from India&apos;s leading companies.
-        </p>
+        <div className="relative z-10">
+          <div className="mx-auto mb-5 flex w-fit items-center gap-2 rounded-full border border-[#dce6f7] bg-[#f8fbff] px-4 py-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[#4b648f]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#10b981]" />
+            INDIAN EQUITY INTELLIGENCE
+          </div>
 
-        <div className="mx-auto mt-6 flex max-w-5xl flex-col gap-4 lg:flex-row">
-          <form action="/news" className="flex-1">
-            <label htmlFor="home-search" className="sr-only">
-              Search for news
-            </label>
-            <div className="relative h-full">
-              <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#8da0c4]">
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 fill-none stroke-current" strokeWidth="2">
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="M20 20 L16.5 16.5" />
+          <h1 className="mx-auto max-w-3xl text-center font-display text-3xl font-extrabold leading-[1.15] tracking-tight text-[#132746] sm:text-5xl">
+            Track market news, analyze companies &amp; explore growth stocks
+          </h1>
+          <p className="mx-auto mt-3.5 max-w-2xl text-center text-sm font-medium leading-relaxed text-[#6074a0] sm:text-[15px]">
+            Stay updated with company-specific news, deep-dive into any NSE/BSE listed stock, and discover companies executing active growth strategies.
+          </p>
+
+          <HomeHeroSearch />
+
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <Link
+              href="/news"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#dce6f7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#3d5178] shadow-2xs transition hover:border-[#2e7ac9] hover:text-[#2e7ac9]"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-none stroke-[#4b648f]" strokeWidth="2">
+                <rect x="4" y="4" width="16" height="16" rx="2" />
+                <path d="M8 9h8M8 13h8M8 17h5" />
+              </svg>
+              Track News
+            </Link>
+            <Link
+              href="/analyzer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#dce6f7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#3d5178] shadow-2xs transition hover:border-[#2e7ac9] hover:text-[#2e7ac9]"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-none stroke-[#4b648f]" strokeWidth="2">
+                <path d="M4 17l5-5 4 3 7-7" />
+                <path d="M15 8h5v5" />
+              </svg>
+              Analyze Companies
+            </Link>
+            <Link
+              href="/growth-stocks"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#dce6f7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#3d5178] shadow-2xs transition hover:border-[#2e7ac9] hover:text-[#2e7ac9]"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-none stroke-[#4b648f]" strokeWidth="2">
+                <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" />
+                <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" />
+              </svg>
+              Growth Stocks
+            </Link>
+          </div>
+
+          <div className="mx-auto mt-6 grid max-w-4xl gap-3.5 sm:grid-cols-3">
+            <Link
+              href="/news"
+              className="group flex items-center gap-3.5 rounded-2xl border border-[#dce6f7] bg-[#fcfdff] p-4 transition hover:-translate-y-0.5 hover:border-[#bfd3f6] hover:bg-white hover:shadow-[0_10px_22px_rgba(24,58,120,0.08)]"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef4ff] text-[#2563eb]">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.9">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <path d="M8 9h8M8 13h8M8 17h5" />
                 </svg>
-              </span>
-              <input
-                id="home-search"
-                name="q"
-                type="search"
-                placeholder="Search for news"
-                className="h-14 w-full rounded-2xl border border-[#cbdcf7] bg-[#ffffff] pl-12 pr-4 text-[15px] font-medium text-[#173462] shadow-[0_10px_30px_rgba(24,58,120,0.1)] outline-none transition placeholder:text-[#8da0c4] focus:border-[#2e7ac9] focus:ring-4 focus:ring-[#2e7ac9]/15 sm:h-16 sm:text-lg"
-              />
-            </div>
-          </form>
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#7c90b4]">Live Updates</p>
+                <p className="mt-0.5 text-sm font-extrabold text-[#132746] group-hover:text-[#2563eb]">Track News</p>
+                <p className="mt-0.5 truncate text-[11px] font-medium text-[#7c90b4]">Real-time Corporate Alerts</p>
+              </div>
+            </Link>
 
-          <div className="flex-[1.2]">
-            <AnalyzerSearch />
-          </div>
-        </div>
+            <Link
+              href="/analyzer"
+              className="group flex items-center gap-3.5 rounded-2xl border border-[#dce6f7] bg-[#fcfdff] p-4 transition hover:-translate-y-0.5 hover:border-[#bfd3f6] hover:bg-white hover:shadow-[0_10px_22px_rgba(24,58,120,0.08)]"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef4ff] text-[#2563eb]">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.9">
+                  <path d="M4 20h16" />
+                  <path d="M6 16v-4M10 16V9M14 16v-2M18 16V6" />
+                  <path d="M6 9l4-3 4 2 4-4" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#7c90b4]">Deep Research</p>
+                <p className="mt-0.5 text-sm font-extrabold text-[#132746] group-hover:text-[#2563eb]">Analyze Companies</p>
+                <p className="mt-0.5 truncate text-[11px] font-medium text-[#7c90b4]">NSE/BSE Financials &amp; Fundamentals</p>
+              </div>
+            </Link>
 
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
-          <Link href="/news" className="rounded-full border border-[#cddcf6] bg-[#ffffff] px-4 py-2 text-xs font-bold text-[#2e7ac9] transition hover:bg-[#f1f7ff] sm:text-sm">
-            Explore News
-          </Link>
-          <Link href="/results" className="rounded-full border border-[#cddcf6] bg-[#ffffff] px-4 py-2 text-xs font-bold text-[#2e7ac9] transition hover:bg-[#f1f7ff] sm:text-sm">
-            Company Results
-          </Link>
-          <Link href="/economic-calendar" className="rounded-full border border-[#cddcf6] bg-[#ffffff] px-4 py-2 text-xs font-bold text-[#2e7ac9] transition hover:bg-[#f1f7ff] sm:text-sm">
-            Economic Calendar
-          </Link>
-        </div>
-
-        <div className="mt-6 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-2xl border border-[#d7e4fb] bg-[#ffffff]/90 p-4 text-center">
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#6074a0]">Coverage</p>
-            <p className="mt-1 text-xl font-extrabold text-[#173462]">{NEWS_CATEGORIES.length} Categories</p>
-          </div>
-          <div className="rounded-2xl border border-[#d7e4fb] bg-[#ffffff]/90 p-4 text-center">
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#6074a0]">Focus</p>
-            <p className="mt-1 text-xl font-extrabold text-[#173462]">Results + Flows</p>
-          </div>
-          <div className="rounded-2xl border border-[#d7e4fb] bg-[#ffffff]/90 p-4 text-center">
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#6074a0]">Updates</p>
-            <p className="mt-1 text-xl font-extrabold text-[#173462]">Realtime Widgets</p>
+            <Link
+              href="/growth-stocks"
+              className="group flex items-center gap-3.5 rounded-2xl border border-[#dce6f7] bg-[#fcfdff] p-4 transition hover:-translate-y-0.5 hover:border-[#b7e4d3] hover:bg-white hover:shadow-[0_10px_22px_rgba(24,58,120,0.08)]"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ecfdf5] text-[#059669]">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.9">
+                  <path d="M4 16l5-5 4 3 7-7" />
+                  <path d="M15 7h5v5" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#7c90b4]">Curated Ideas</p>
+                <p className="mt-0.5 text-sm font-extrabold text-[#132746] group-hover:text-[#059669]">Growth Stocks</p>
+                <p className="mt-0.5 truncate text-[11px] font-medium text-[#7c90b4]">High-Growth Strategic Stocks</p>
+              </div>
+            </Link>
           </div>
         </div>
       </section>
